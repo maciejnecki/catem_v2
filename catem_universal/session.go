@@ -1,0 +1,346 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// TimedResult is one timed average over session samples [StartIndex, EndIndex).
+// Kept = raw samples left after rejection; processed = after the whole chain.
+type TimedResult struct {
+	Number        int
+	StartClock    string
+	StartIndex    int
+	EndIndex      int
+	LengthSeconds float64
+	MeanKept      float64
+	SdKept        float64
+	Used          int
+	Rejected      int
+	Missing       int
+	MeanProcessed float64
+	SdProcessed   float64
+	Processing    string
+	Note          string
+}
+
+// Session is one acquisition from Start to Stop: every conversion in fA,
+// indexed from the session start (NaN = missing), its raw CSV and the timed
+// averages with their CSV.
+type Session struct {
+	Active    bool
+	StartTime time.Time
+	Raw       []float64
+	TempC     float64
+	Gaps      uint64
+	Timeouts  uint64
+	Dropped   uint64
+	RawName   string
+	TimedName string
+	FileError string
+	Timed     []TimedResult
+	Pending   *TimedResult
+
+	directory      string
+	indexOffset    int64
+	rebase         bool
+	lastSampleWall time.Time
+	rawFile        *os.File
+	rawWriter      *bufio.Writer
+	lastFlush      time.Time
+	timedFile      *os.File
+}
+
+// createExclusive creates prefix_YYYYMMDD_HHMMSS.csv in directory, adding _2,
+// _3, ... rather than overwriting an existing file.
+func createExclusive(directory, prefix string, start time.Time) (*os.File, string, error) {
+	stamp := start.Format("20060102_150405")
+	for attempt := 1; attempt < 100; attempt++ {
+		name := fmt.Sprintf("%s_%s.csv", prefix, stamp)
+		if attempt > 1 {
+			name = fmt.Sprintf("%s_%s_%d.csv", prefix, stamp, attempt)
+		}
+		file, err := os.OpenFile(filepath.Join(directory, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			return file, name, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, name, err
+		}
+	}
+	return nil, "", fmt.Errorf("too many %s files for %s", prefix, stamp)
+}
+
+// Start begins a new session and its raw CSV in directory.
+func (session *Session) Start(directory string) error {
+	*session = Session{directory: directory, StartTime: time.Now(), TempC: math.NaN()}
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		return err
+	}
+	file, name, err := createExclusive(directory, "raw", session.StartTime)
+	if err != nil {
+		return fmt.Errorf("cannot create the raw file: %w", err)
+	}
+	session.rawFile, session.RawName = file, name
+	session.rawWriter = bufio.NewWriter(file)
+	fmt.Fprintf(session.rawWriter, "# CATEM universal raw stream\n# start,%s\n# fa_per_code,%.9f\nn,t_s,code,fA\n",
+		session.StartTime.Format("2006-01-02 15:04:05"), femtoampsPerCode)
+	session.Active = true
+	return nil
+}
+
+// Restart closes the session's files and starts new ones while the Pico keeps
+// streaming: the samples, the timed averages and the time axis start again
+// at 0. The board temperature (measured when streaming started) is carried
+// over, and the new raw file names the file it continues.
+func (session *Session) Restart() error {
+	previousName, temp, directory := session.RawName, session.TempC, session.directory
+	session.Stop()
+	if err := session.Start(directory); err != nil {
+		return err
+	}
+	session.rebase = true
+	fmt.Fprintf(session.rawWriter, "# continues,%s\n", previousName)
+	if !math.IsNaN(temp) {
+		session.SetTemp(temp)
+	}
+	return nil
+}
+
+// Stop ends the session and closes its files; the data stays for viewing.
+func (session *Session) Stop() {
+	if session.rawWriter != nil {
+		session.writeFailure(session.rawWriter.Flush())
+		session.rawFile.Close()
+		session.rawWriter, session.rawFile = nil, nil
+	}
+	if session.timedFile != nil {
+		session.timedFile.Close()
+		session.timedFile = nil
+	}
+	session.Pending = nil
+	session.Active = false
+}
+
+// writeFailure keeps the first file error for the status line.
+func (session *Session) writeFailure(err error) {
+	if err != nil && session.FileError == "" {
+		session.FileError = err.Error()
+	}
+}
+
+// SetTemp records the board temperature the Pico reports when streaming starts.
+func (session *Session) SetTemp(temp float64) {
+	if math.IsNaN(session.TempC) {
+		session.TempC = temp
+	}
+	if session.rawWriter != nil {
+		fmt.Fprintf(session.rawWriter, "# temp_C,%.2f\n", temp)
+	}
+}
+
+// AddSample stores conversion n from the Pico. When the Pico restarted
+// streaming (n back near 0) the session index continues after the wall-clock
+// time that passed, so the time axis stays true.
+func (session *Session) AddSample(sample uint64, code int64) {
+	now := time.Now()
+	if session.rebase {
+		session.indexOffset, session.rebase = -int64(sample), false
+	}
+	index := int64(sample) + session.indexOffset
+	if index < int64(len(session.Raw)) {
+		skipped := int64(0)
+		if !session.lastSampleWall.IsZero() {
+			skipped = max(0, int64(now.Sub(session.lastSampleWall).Seconds()*samplesPerSecond+0.5)-1)
+		}
+		session.indexOffset = int64(len(session.Raw)) + skipped - int64(sample)
+		index = int64(sample) + session.indexOffset
+	}
+	session.lastSampleWall = now
+	for int64(len(session.Raw)) < index {
+		session.Raw = append(session.Raw, math.NaN())
+	}
+	femtoamps := float64(code) * femtoampsPerCode
+	session.Raw = append(session.Raw, femtoamps)
+	if session.rawWriter != nil {
+		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f\n", index, float64(index)/samplesPerSecond, code, femtoamps)
+		if now.Sub(session.lastFlush) >= time.Second {
+			session.writeFailure(session.rawWriter.Flush())
+			session.lastFlush = now
+		}
+	}
+}
+
+// StartTimed begins a timed average with the next sample.
+func (session *Session) StartTimed(lengthSeconds float64) {
+	start := len(session.Raw)
+	session.Pending = &TimedResult{
+		Number:        len(session.Timed) + 1,
+		StartClock:    time.Now().Format("2006-01-02 15:04:05"),
+		StartIndex:    start,
+		EndIndex:      start + secondsToSamples(lengthSeconds),
+		LengthSeconds: lengthSeconds,
+	}
+}
+
+// UpdateTimed finishes the pending timed average once all its samples are in
+// and the processed values over it are final (no longer provisional).
+func (session *Session) UpdateTimed(processor *Processor, settings ProcessingSettings) {
+	pending := session.Pending
+	if pending == nil || len(session.Raw) < pending.EndIndex ||
+		processor.ProvisionalFrom(settings) < pending.EndIndex {
+		return
+	}
+	result := processor.result
+	window := pending.EndIndex
+	for index := pending.StartIndex; index < window; index++ {
+		switch {
+		case math.IsNaN(session.Raw[index]):
+			pending.Missing++
+		case result.rejected[index]:
+			pending.Rejected++
+		}
+	}
+	var count int
+	pending.MeanKept, pending.SdKept, count = meanAndSd(result.kept[pending.StartIndex:window])
+	pending.Used = count
+	pending.MeanProcessed, pending.SdProcessed, _ = meanAndSd(result.processed[pending.StartIndex:window])
+	pending.Processing = settings.describe()
+	session.Timed = append(session.Timed, *pending)
+	session.Pending = nil
+	session.saveTimed(session.Timed[len(session.Timed)-1])
+}
+
+// meanAndSd returns the mean, the sample sd and the count of the non-NaN values.
+func meanAndSd(values []float64) (mean, sd float64, count int) {
+	sum := 0.0
+	for _, value := range values {
+		if !math.IsNaN(value) {
+			sum += value
+			count++
+		}
+	}
+	if count == 0 {
+		return math.NaN(), math.NaN(), 0
+	}
+	mean = sum / float64(count)
+	if count < 2 {
+		return mean, math.NaN(), count
+	}
+	squares := 0.0
+	for _, value := range values {
+		if !math.IsNaN(value) {
+			squares += (value - mean) * (value - mean)
+		}
+	}
+	return mean, math.Sqrt(squares / float64(count-1)), count
+}
+
+// csvNumber formats a CSV value, empty for NaN.
+func csvNumber(value float64, decimals int) string {
+	if math.IsNaN(value) {
+		return ""
+	}
+	return fmt.Sprintf("%.*f", decimals, value)
+}
+
+// saveTimed appends one result to the session's timed CSV, creating it with
+// its header at the first result.
+func (session *Session) saveTimed(result TimedResult) {
+	if session.timedFile == nil {
+		if session.directory == "" || session.FileError != "" {
+			return
+		}
+		file, name, err := createExclusive(session.directory, "timed", session.StartTime)
+		if err != nil {
+			session.writeFailure(fmt.Errorf("cannot create the timed file: %w", err))
+			return
+		}
+		session.timedFile, session.TimedName = file, name
+		session.writeFailure(session.writeTimedHeader(file))
+	}
+	session.writeFailure(writeTimedRow(session.timedFile, result))
+	session.writeFailure(session.timedFile.Sync())
+}
+
+// writeTimedHeader writes the comment lines and the column names.
+func (session *Session) writeTimedHeader(file *os.File) error {
+	_, err := fmt.Fprintf(file, "# CATEM universal timed average\n# session_start,%s\n# raw_file,%s\n"+
+		"# temp_start_C,%s\n# fa_per_code,%.9f\n"+
+		"# kept = raw samples left after rejection; processed = after the whole processing chain\n"+
+		"number,start,start_s,len_s,mean_kept_fA,sd_kept_fA,used,rejected,missing,"+
+		"mean_processed_fA,sd_processed_fA,processing,note\n",
+		session.StartTime.Format("2006-01-02 15:04:05"), session.RawName, csvNumber(session.TempC, 2),
+		femtoampsPerCode)
+	return err
+}
+
+// writeTimedRow writes one result line.
+func writeTimedRow(file *os.File, result TimedResult) error {
+	_, err := fmt.Fprintf(file, "%d,%s,%.2f,%g,%s,%s,%d,%d,%d,%s,%s,%s,%s\n",
+		result.Number, result.StartClock, float64(result.StartIndex)/samplesPerSecond, result.LengthSeconds,
+		csvNumber(result.MeanKept, 4), csvNumber(result.SdKept, 4), result.Used, result.Rejected, result.Missing,
+		csvNumber(result.MeanProcessed, 4), csvNumber(result.SdProcessed, 4), csvText(result.Processing),
+		csvText(result.Note))
+	return err
+}
+
+// csvText quotes a text field, doubling any quotes inside it.
+func csvText(value string) string {
+	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+}
+
+// SetNote changes the note of result number index and, when the timed CSV
+// exists, rewrites it so the file has the note too. The new file is written
+// next to the old one and then renamed over it, so a failure never leaves a
+// half-written file.
+func (session *Session) SetNote(index int, note string) {
+	if index < 0 || index >= len(session.Timed) || session.Timed[index].Note == note {
+		return
+	}
+	session.Timed[index].Note = note
+	if session.TimedName == "" {
+		return
+	}
+	finalPath := filepath.Join(session.directory, session.TimedName)
+	temporaryPath := finalPath + ".tmp"
+	file, err := os.Create(temporaryPath)
+	if err != nil {
+		session.writeFailure(fmt.Errorf("cannot save the note: %w", err))
+		return
+	}
+	err = session.writeTimedHeader(file)
+	for _, result := range session.Timed {
+		if err == nil {
+			err = writeTimedRow(file, result)
+		}
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	file.Close()
+	if err == nil {
+		if session.timedFile != nil {
+			session.timedFile.Close()
+			session.timedFile = nil
+		}
+		err = os.Rename(temporaryPath, finalPath)
+	}
+	if err != nil {
+		os.Remove(temporaryPath)
+		session.writeFailure(fmt.Errorf("cannot save the note: %w", err))
+	}
+
+	// While acquiring, later results are appended to the rewritten file
+	if session.Active && session.FileError == "" {
+		session.timedFile, err = os.OpenFile(finalPath, os.O_WRONLY|os.O_APPEND, 0o644)
+		session.writeFailure(err)
+	}
+}

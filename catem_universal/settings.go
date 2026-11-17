@@ -1,0 +1,119 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+)
+
+// AppSettings is everything the user sets, saved as universal_settings.json
+// in the data folder.
+type AppSettings struct {
+	Processing    ProcessingSettings `json:"processing"`
+	TimedSeconds  float64            `json:"timed_s"`
+	StabilityK    float64            `json:"stability_k"`
+	Heatmap       bool               `json:"heatmap"`
+	CVFlagPercent float64            `json:"cv_flag_percent"`
+	SpanSeconds   float64            `json:"span_s"`
+	ShowRaw       bool               `json:"show_raw"`
+	ShowRejected  bool               `json:"show_rejected"`
+	ShowProcessed bool               `json:"show_processed"`
+	ShowBaseline  bool               `json:"show_baseline"`
+	ShowTimed     bool               `json:"show_timed"`
+}
+
+// defaultSettings: centred filters, rejection as in the terminal apps (10 x
+// noise sd from a 1 s local median, noise sd over 10 s), one 1 s moving
+// average, 20 s timed averages, stable when the drift over the timed length
+// is below 1 noise sd, heatmap off with a 5 % CV flag, 2 min view.
+func defaultSettings() AppSettings {
+	return AppSettings{
+		Processing: ProcessingSettings{
+			Alignment: AlignCentred,
+			Rejection: RejectionSettings{Mode: RejectNoise, BaselineSeconds: 1, NoiseSeconds: 10, NoiseK: 10,
+				LevelK: 1.5},
+			Stages: []Stage{defaultStage(StageMean)},
+		},
+		TimedSeconds:  20,
+		StabilityK:    1,
+		CVFlagPercent: 5,
+		SpanSeconds:   120,
+		ShowRaw:       true,
+		ShowRejected:  true,
+		ShowProcessed: true,
+		ShowTimed:     true,
+	}
+}
+
+// settingsPath is the settings file in the data folder.
+func settingsPath(directory string) string {
+	return filepath.Join(directory, "universal_settings.json")
+}
+
+// loadSettings reads the settings file; a missing or unreadable file gives
+// the defaults, and fields missing from the file keep their defaults.
+func loadSettings(directory string) AppSettings {
+	settings := defaultSettings()
+	data, err := os.ReadFile(settingsPath(directory))
+	if err != nil {
+		return settings
+	}
+	if json.Unmarshal(data, &settings) != nil {
+		return defaultSettings()
+	}
+	return settings
+}
+
+// saveSettings writes the settings file, creating the data folder if needed.
+func saveSettings(directory string, settings AppSettings) {
+	data, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return
+	}
+	if os.MkdirAll(directory, 0o755) == nil {
+		os.WriteFile(settingsPath(directory), data, 0o644)
+	}
+}
+
+// Value ladders for the stepper controls: each press moves to the next value.
+var (
+	ladderWindowSeconds = []float64{0.15, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 15, 20, 30, 60, 120, 300}
+	ladderNoiseSeconds  = []float64{2, 5, 10, 20, 30, 60, 120, 300}
+	ladderTauSeconds    = []float64{0.1, 0.2, 0.5, 1, 2, 3, 5, 10, 20, 30, 60, 120, 300}
+	ladderBlockSeconds  = []float64{0.5, 1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600}
+	ladderCutoffHz      = []float64{0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 9}
+	ladderButterOrder   = []float64{2, 4, 6}
+	ladderPolyOrder     = []float64{0, 1, 2, 3, 4, 5}
+	ladderSavGolSeconds = []float64{0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 15, 20, 30, 60}
+	ladderNoiseK        = []float64{1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 7, 8, 9, 10, 12, 15, 20, 30, 50}
+	ladderLevelK        = []float64{1.02, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.5, 1.75, 2, 2.5, 3, 5, 10}
+	ladderCVFlagPercent = []float64{0.5, 1, 2, 3, 5, 10, 20, 50}
+	ladderStabilityK    = []float64{0.1, 0.2, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10}
+	ladderTimedSeconds  = []float64{1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200, 1800, 3600}
+	ladderSpanSeconds   = []float64{10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 0}
+)
+
+// stepLadder returns the ladder value after (direction +1) or before (-1)
+// value. A value on a rung moves by one rung (so the span ladder can end in
+// 0 = all); a value between rungs moves to the nearest rung in that direction.
+func stepLadder(ladder []float64, value float64, direction int) float64 {
+	for index, rung := range ladder {
+		if rung == value {
+			return ladder[min(max(index+direction, 0), len(ladder)-1)]
+		}
+	}
+	if direction > 0 {
+		for _, rung := range ladder {
+			if rung > value {
+				return rung
+			}
+		}
+		return ladder[len(ladder)-1]
+	}
+	for index := len(ladder) - 1; index >= 0; index-- {
+		if ladder[index] < value {
+			return ladder[index]
+		}
+	}
+	return ladder[0]
+}

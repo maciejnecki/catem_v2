@@ -1,0 +1,1244 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"math"
+	"time"
+
+	"gioui.org/f32"
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+)
+
+// Window colours outside the graph.
+var (
+	colourWindow  = color.NRGBA{R: 243, G: 244, B: 247, A: 255}
+	colourCard    = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	colourMuted   = color.NRGBA{R: 105, G: 112, B: 125, A: 255}
+	colourWarning = color.NRGBA{R: 190, G: 40, B: 40, A: 255}
+	colourGood    = color.NRGBA{R: 30, G: 130, B: 70, A: 255}
+)
+
+type (
+	C = layout.Context
+	D = layout.Dimensions
+)
+
+// stepper is a "- value +" control.
+type stepper struct {
+	minus, plus widget.Clickable
+}
+
+// stageRow holds the controls of one filter stage.
+type stageRow struct {
+	enabled          widget.Bool
+	up, down, remove widget.Clickable
+	first, second    stepper
+}
+
+// stageKindsInOrder is the order of the "add stage" buttons.
+var stageKindsInOrder = []StageKind{StageMean, StageMedian, StageExponential, StageBlock, StageButterworth,
+	StageSavGol}
+
+// controls holds every widget of the window.
+type controls struct {
+	startStop, live, timedStart, timedCancel    widget.Clickable
+	stabilityK                                  stepper
+	diagnosticsToggle                           widget.Clickable
+	fitY                                        widget.Clickable
+	yMode                                       widget.Enum
+	span, timedLength                           stepper
+	baselineWindow, noiseWindow, noiseK, levelK stepper
+	alignment, rejectionMode                    widget.Enum
+	showRaw, showRejected, showProcessed        widget.Bool
+	showBaseline, showTimed                     widget.Bool
+	stageRows                                   []*stageRow
+	addStage                                    map[StageKind]*widget.Clickable
+	panelList, resultsList, mainList            widget.List
+	resultsShown                                int
+	resultRows                                  []*resultRow
+	heatmap                                     widget.Clickable
+	cvFlag                                      stepper
+	newFile                                     widget.Clickable
+}
+
+// newControls sets the widgets from the saved settings.
+func newControls(settings AppSettings) *controls {
+	widgets := &controls{addStage: map[StageKind]*widget.Clickable{}}
+	for _, kind := range stageKindsInOrder {
+		widgets.addStage[kind] = new(widget.Clickable)
+	}
+	widgets.alignment.Value = string(settings.Processing.Alignment)
+	widgets.rejectionMode.Value = string(settings.Processing.Rejection.Mode)
+	widgets.showRaw.Value = settings.ShowRaw
+	widgets.showRejected.Value = settings.ShowRejected
+	widgets.showProcessed.Value = settings.ShowProcessed
+	widgets.showBaseline.Value = settings.ShowBaseline
+	widgets.showTimed.Value = settings.ShowTimed
+	widgets.panelList.Axis = layout.Vertical
+	widgets.resultsList.Axis = layout.Vertical
+	widgets.mainList.Axis = layout.Vertical
+	return widgets
+}
+
+// layoutWindow draws the whole window: header, graph area and side panel.
+func (application *App) layoutWindow(gtx C) D {
+	application.handleKeys(gtx)
+	paint.FillShape(gtx.Ops, colourWindow, clip.Rect{Max: gtx.Constraints.Max}.Op())
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(application.layoutHeader),
+		layout.Flexed(1, func(gtx C) D {
+			return layout.Flex{}.Layout(gtx,
+				layout.Flexed(1, application.layoutMain),
+				layout.Rigid(application.layoutPanel),
+			)
+		}),
+	)
+}
+
+// handleKeys: Enter starts a timed average, or, while a note is being
+// edited, saves the note and leaves the field (the window-wide Enter
+// filter receives the key before the note editor does).
+func (application *App) handleKeys(gtx C) {
+	for {
+		received, ok := gtx.Event(key.Filter{Name: key.NameReturn}, key.Filter{Name: key.NameEnter})
+		if !ok {
+			break
+		}
+		keyEvent, isKey := received.(key.Event)
+		if !isKey || keyEvent.State != key.Press {
+			continue
+		}
+		if index, row, editing := application.focusedNote(gtx); editing {
+			application.session.SetNote(index, row.note.Text())
+			gtx.Execute(key.FocusCmd{})
+			continue
+		}
+		application.startTimed()
+	}
+}
+
+// focusedNote returns the table row whose note editor has the focus.
+func (application *App) focusedNote(gtx C) (int, *resultRow, bool) {
+	rows := application.widgets.resultRows
+	for index := 0; index < min(len(rows), len(application.session.Timed)); index++ {
+		if gtx.Focused(&rows[index].note) {
+			return index, rows[index], true
+		}
+	}
+	return 0, nil, false
+}
+
+// card draws content on a white rounded card with an optional title.
+func (application *App) card(gtx C, title string, content layout.Widget) D {
+	return layout.UniformInset(unit.Dp(6)).Layout(gtx, func(gtx C) D {
+		return layout.Background{}.Layout(gtx,
+			func(gtx C) D {
+				paint.FillShape(gtx.Ops, colourCard,
+					clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, gtx.Dp(8)).Op(gtx.Ops))
+				return D{Size: gtx.Constraints.Min}
+			},
+			func(gtx C) D {
+				return layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx C) D {
+					if title == "" {
+						return content(gtx)
+					}
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							label := material.Subtitle2(application.theme, title)
+							label.Font.Weight = 600
+							return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, label.Layout)
+						}),
+						layout.Rigid(content),
+					)
+				})
+			})
+	})
+}
+
+// text is a body label in the given colour.
+func (application *App) text(txt string, colour color.NRGBA) layout.Widget {
+	return func(gtx C) D {
+		label := material.Body2(application.theme, txt)
+		label.Color = colour
+		return label.Layout(gtx)
+	}
+}
+
+// smallButton is a compact button.
+func (application *App) smallButton(gtx C, button *widget.Clickable, txt string) D {
+	style := material.Button(application.theme, button, txt)
+	style.TextSize = unit.Sp(13)
+	style.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(9), Right: unit.Dp(9)}
+	return style.Layout(gtx)
+}
+
+// stepperRow lays out "label   - value +" and returns -1 / +1 when a button
+// was pressed since the last frame.
+func (application *App) stepperRow(gtx C, control *stepper, label, value string) (int, D) {
+	direction := 0
+	if control.minus.Clicked(gtx) {
+		direction = -1
+	}
+	if control.plus.Clicked(gtx) {
+		direction = 1
+	}
+	dimensions := layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, application.text(label, colourMuted)),
+			layout.Rigid(func(gtx C) D { return application.smallButton(gtx, &control.minus, "−") }),
+			layout.Rigid(func(gtx C) D {
+				gtx.Constraints.Min.X = gtx.Dp(120)
+				gtx.Constraints.Max.X = gtx.Constraints.Min.X
+				return layout.Center.Layout(gtx, application.text(value, color.NRGBA{A: 255}))
+			}),
+			layout.Rigid(func(gtx C) D { return application.smallButton(gtx, &control.plus, "+") }),
+		)
+	})
+	return direction, dimensions
+}
+
+// layoutHeader shows the connection, the session files and Start / Stop.
+func (application *App) layoutHeader(gtx C) D {
+	session := &application.session
+	connection := "Searching for the Pico (USB) ..."
+	connectionColour := colourWarning
+	if application.connected {
+		connection = fmt.Sprintf("Pico on %s · %s", application.port, application.picoState)
+		connectionColour = colourGood
+	}
+	details := fmt.Sprintf("Data folder %s", application.directory)
+	if session.RawName != "" {
+		details = fmt.Sprintf("%s · %s", application.directory, session.RawName)
+		if !math.IsNaN(session.TempC) {
+			details += fmt.Sprintf(" · board %.2f °C", session.TempC)
+		}
+		details += fmt.Sprintf(" · gaps %d · timeouts %d · dropped %d", session.Gaps, session.Timeouts,
+			session.Dropped)
+	}
+	if application.widgets.startStop.Clicked(gtx) {
+		application.toggleSession()
+	}
+	return application.card(gtx, "", func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				label := material.H6(application.theme, "CATEM universal")
+				return layout.Inset{Right: unit.Dp(20)}.Layout(gtx, label.Layout)
+			}),
+			layout.Flexed(1, func(gtx C) D {
+				lines := []layout.FlexChild{
+					layout.Rigid(application.text(connection, connectionColour)),
+					layout.Rigid(application.text(details, colourMuted)),
+				}
+				message := application.message
+				if session.FileError != "" {
+					message = "FILE ERROR: " + session.FileError
+				}
+				if message != "" {
+					lines = append(lines, layout.Rigid(application.text(message, colourWarning)))
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, lines...)
+			}),
+			layout.Rigid(func(gtx C) D {
+				caption := "Start acquisition"
+				if session.Active {
+					caption = "Stop acquisition"
+				}
+				button := material.Button(application.theme, &application.widgets.startStop, caption)
+				if session.Active {
+					button.Background = colourWarning
+				}
+				if !session.Active && !application.connected {
+					gtx = gtx.Disabled()
+				}
+				return button.Layout(gtx)
+			}),
+		)
+	})
+}
+
+// Main column sizes: how much of the table peeks out below the graph, the
+// smallest graph height, and the table height, enough for
+// visibleResultRows rows below its title and column headers.
+const (
+	tablePeek         = unit.Dp(70)
+	minimumGraphSize  = unit.Dp(360)
+	visibleResultRows = 20
+	resultRowHeight   = unit.Dp(19)
+	tableChrome       = unit.Dp(110)
+)
+
+// layoutMain is the left side as a scrolling page: toolbar, then the graph
+// filling the window except for the top of the table peeking out, then the
+// table, tall enough for 20 rows. The page scrolls first; the table only
+// scrolls itself once it holds more rows than it shows. The mouse wheel over
+// the graph still zooms time, so the page scrolls with the wheel over the
+// toolbar or table, or with its scrollbar.
+func (application *App) layoutMain(gtx C) D {
+	viewport := gtx.Constraints.Max
+	width := viewport.X - gtx.Dp(14)
+	sections := []layout.Widget{
+		func(gtx C) D {
+			dimensions := application.layoutToolbar(gtx)
+			application.toolbarHeight = dimensions.Size.Y
+			return dimensions
+		},
+		func(gtx C) D {
+			height := max(viewport.Y-application.toolbarHeight-gtx.Dp(tablePeek), gtx.Dp(minimumGraphSize))
+			gtx.Constraints = layout.Exact(image.Pt(width, height))
+			return application.card(gtx, "", func(gtx C) D {
+				gtx.Constraints.Min = gtx.Constraints.Max
+				if application.showDiagnostics {
+					return application.layoutDiagnostics(gtx)
+				}
+				return application.graph.Layout(gtx, application.theme, application.graphData())
+			})
+		},
+		func(gtx C) D {
+			height := gtx.Dp(tableChrome) + visibleResultRows*gtx.Dp(resultRowHeight)
+			gtx.Constraints = layout.Exact(image.Pt(width, height))
+			return application.layoutResults(gtx)
+		},
+	}
+	return material.List(application.theme, &application.widgets.mainList).Layout(gtx, len(sections),
+		func(gtx C, index int) D { return sections[index](gtx) })
+}
+
+// graphData gathers the series and flags for the graph.
+func (application *App) graphData() GraphData {
+	settings := application.settings
+	result := application.processor.result
+	return GraphData{
+		Raw:             application.session.Raw,
+		Kept:            result.kept,
+		Processed:       result.processed,
+		Baseline:        result.baseline,
+		Rejected:        result.rejected,
+		Timed:           application.session.Timed,
+		Pending:         application.session.Pending,
+		ProvisionalFrom: application.processor.ProvisionalFrom(settings.Processing),
+		SpanSeconds:     settings.SpanSeconds,
+		ShowRaw:         settings.ShowRaw,
+		ShowRejected:    settings.ShowRejected,
+		ShowProcessed:   settings.ShowProcessed,
+		ShowBaseline:    settings.ShowBaseline,
+		ShowTimed:       settings.ShowTimed,
+	}
+}
+
+// latestValue is the newest non-missing value of a series.
+func latestValue(values []float64) float64 {
+	for index := len(values) - 1; index >= 0 && index >= len(values)-samplesPerSecond; index-- {
+		if !math.IsNaN(values[index]) {
+			return values[index]
+		}
+	}
+	return math.NaN()
+}
+
+// layoutToolbar: latest values; view span, live and the y axis mode; the
+// trace toggles.
+func (application *App) layoutToolbar(gtx C) D {
+	settings := &application.settings
+	widgets := application.widgets
+	graph := &application.graph
+	if widgets.live.Clicked(gtx) {
+		graph.Follow = true
+	}
+
+	// Y axis: the radio buttons follow the graph, which Shift+wheel / Shift+drag also freeze
+	if widgets.yMode.Update(gtx) {
+		if widgets.yMode.Value == "frozen" {
+			graph.FreezeY()
+		} else {
+			graph.DynamicY()
+		}
+	}
+	if widgets.fitY.Clicked(gtx) {
+		graph.FitY()
+	}
+	widgets.yMode.Value = "dynamic"
+	if graph.YHeld() {
+		widgets.yMode.Value = "frozen"
+	}
+	for _, toggle := range []struct {
+		widget *widget.Bool
+		value  *bool
+	}{
+		{&widgets.showRaw, &settings.ShowRaw}, {&widgets.showRejected, &settings.ShowRejected},
+		{&widgets.showProcessed, &settings.ShowProcessed}, {&widgets.showBaseline, &settings.ShowBaseline},
+		{&widgets.showTimed, &settings.ShowTimed},
+	} {
+		if toggle.widget.Update(gtx) {
+			*toggle.value = toggle.widget.Value
+			application.settingsChanged()
+		}
+	}
+	return application.card(gtx, "", func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(application.layoutStabilityEye),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+			layout.Rigid(func(gtx C) D {
+				processed := latestValue(application.processor.result.processed)
+				raw := latestValue(application.session.Raw)
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx C) D {
+						label := material.H5(application.theme, formatValue(processed))
+						label.Color = colourProcessed
+						return label.Layout(gtx)
+					}),
+					layout.Rigid(application.text("processed · raw "+formatValue(raw), colourMuted)),
+					layout.Rigid(application.text(application.stabilityText(), application.stabilityColour())),
+				)
+			}),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(24)}.Layout),
+			layout.Flexed(1, func(gtx C) D {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(application.layoutViewControls),
+					layout.Rigid(func(gtx C) D {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(material.CheckBox(application.theme, &widgets.showRaw, "Raw").Layout),
+							layout.Rigid(material.CheckBox(application.theme, &widgets.showRejected, "Rejected").Layout),
+							layout.Rigid(material.CheckBox(application.theme, &widgets.showProcessed, "Processed").Layout),
+							layout.Rigid(material.CheckBox(application.theme, &widgets.showBaseline, "Baseline").Layout),
+							layout.Rigid(material.CheckBox(application.theme, &widgets.showTimed, "Timed").Layout),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
+							layout.Rigid(application.text("Shift + wheel / drag: adjust Y", colourMuted)),
+						)
+					}),
+				)
+			}),
+		)
+	})
+}
+
+// layoutViewControls: view span, live, and the y axis mode with Fit.
+func (application *App) layoutViewControls(gtx C) D {
+	settings := &application.settings
+	widgets := application.widgets
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			gtx.Constraints.Max.X = gtx.Dp(210)
+			direction, dimensions := application.stepperRow(gtx, &widgets.span, "View", formatSpan(settings.SpanSeconds))
+			if direction != 0 {
+				settings.SpanSeconds = stepLadder(ladderSpanSeconds, settings.SpanSeconds, direction)
+				application.graph.Follow = true
+				application.settingsChanged()
+			}
+			return dimensions
+		}),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+		layout.Rigid(func(gtx C) D {
+			caption := "Live"
+			if !application.graph.Follow {
+				caption = "Back to live"
+			}
+			button := material.Button(application.theme, &widgets.live, caption)
+			if application.graph.Follow {
+				button.Background = colourMuted
+			}
+			button.TextSize = unit.Sp(13)
+			return button.Layout(gtx)
+		}),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+		layout.Rigid(func(gtx C) D {
+			if widgets.diagnosticsToggle.Clicked(gtx) {
+				application.showDiagnostics = !application.showDiagnostics
+				application.diagnosticsTime = time.Time{}
+			}
+			caption := "Diagnostics"
+			if application.showDiagnostics {
+				caption = "Back to graph"
+			}
+			button := material.Button(application.theme, &widgets.diagnosticsToggle, caption)
+			button.TextSize = unit.Sp(13)
+			if application.showDiagnostics {
+				button.Background = colourGood
+			}
+			return button.Layout(gtx)
+		}),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(20)}.Layout),
+		layout.Rigid(application.text("Y axis", colourMuted)),
+		layout.Rigid(material.RadioButton(application.theme, &widgets.yMode, "dynamic", "Dynamic").Layout),
+		layout.Rigid(material.RadioButton(application.theme, &widgets.yMode, "frozen", "Freeze").Layout),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+		layout.Rigid(func(gtx C) D { return application.smallButton(gtx, &widgets.fitY, "Fit") }),
+	)
+}
+
+// stabilityText describes the stability of the newest timed-length stretch.
+func (application *App) stabilityText() string {
+	stability := application.stability
+	switch {
+	case !application.session.Active:
+		return ""
+	case !stability.Known:
+		return fmt.Sprintf("stability: waiting for %g s of data", application.settings.TimedSeconds)
+	case stability.Stable:
+		return fmt.Sprintf("stable · drift %.2f × noise sd over %g s", stability.DriftInNoise(),
+			application.settings.TimedSeconds)
+	}
+	return fmt.Sprintf("drifting · %.2f × noise sd over %g s", stability.DriftInNoise(),
+		application.settings.TimedSeconds)
+}
+
+// stabilityColour is green while stable, muted otherwise.
+func (application *App) stabilityColour() color.NRGBA {
+	if application.stability.Stable {
+		return colourGood
+	}
+	return colourMuted
+}
+
+// layoutStabilityEye draws the eye: green and open while the reading is
+// stable, grey and crossed out otherwise.
+func (application *App) layoutStabilityEye(gtx C) D {
+	size := gtx.Dp(40)
+	stable := application.stability.Stable
+	colour := colourGood
+	if !stable {
+		colour = colourBorder
+	}
+	width, height := float32(size), float32(size)
+	middle := height / 2
+	stroke := float32(gtx.Dp(3))
+
+	// Almond outline: two curves between the eye corners
+	var outline clip.Path
+	outline.Begin(gtx.Ops)
+	outline.MoveTo(f32.Pt(width*0.06, middle))
+	outline.QuadTo(f32.Pt(width/2, middle-height*0.62), f32.Pt(width*0.94, middle))
+	outline.QuadTo(f32.Pt(width/2, middle+height*0.62), f32.Pt(width*0.06, middle))
+	outline.Close()
+	paint.FillShape(gtx.Ops, colour, clip.Stroke{Path: outline.End(), Width: stroke}.Op())
+
+	// Iris
+	radius := int(height * 0.17)
+	center := image.Pt(size/2, int(middle))
+	iris := image.Rect(center.X-radius, center.Y-radius, center.X+radius, center.Y+radius)
+	paint.FillShape(gtx.Ops, colour, clip.Ellipse(iris).Op(gtx.Ops))
+
+	// Strike-through while not stable
+	if !stable {
+		var strike clip.Path
+		strike.Begin(gtx.Ops)
+		strike.MoveTo(f32.Pt(width*0.12, height*0.88))
+		strike.LineTo(f32.Pt(width*0.88, height*0.12))
+		paint.FillShape(gtx.Ops, colour, clip.Stroke{Path: strike.End(), Width: stroke}.Op())
+	}
+	return D{Size: image.Pt(size, size)}
+}
+
+// formatSpan names a view span ("all" for 0).
+func formatSpan(seconds float64) string {
+	switch {
+	case seconds <= 0:
+		return "all"
+	case seconds < 60:
+		return fmt.Sprintf("%g s", seconds)
+	case seconds < 3600:
+		return fmt.Sprintf("%g min", seconds/60)
+	}
+	return fmt.Sprintf("%g h", seconds/3600)
+}
+
+// formatWindow shows a window length in seconds and the samples it covers.
+func formatWindow(seconds float64, alignment Alignment) string {
+	samples := secondsToSamples(seconds)
+	if alignment == AlignCentred {
+		samples = samples/2*2 + 1
+	}
+	return fmt.Sprintf("%g s · %d", seconds, samples)
+}
+
+// processedColumns marks the table columns computed from the processed
+// signal (mean processed, sd processed); colourProcessedShade is their band.
+// The heatmap runs from colourHeatLow to colourHeatHigh; a flagged CV cell
+// is amber.
+var (
+	processedColumns     = map[int]bool{5: true, 6: true}
+	colourProcessedShade = color.NRGBA{R: 26, G: 86, B: 190, A: 24}
+	colourHeatLow        = color.NRGBA{R: 234, G: 241, B: 251, A: 255}
+	colourHeatHigh       = color.NRGBA{R: 26, G: 86, B: 190, A: 255}
+	colourCVFlag         = color.NRGBA{R: 242, G: 177, B: 52, A: 110}
+	colourCVFlagText     = color.NRGBA{R: 140, G: 80, B: 0, A: 255}
+)
+
+// Table columns that the heatmap and the CV flag colour.
+const (
+	columnMeanProcessed = 5
+	columnSdProcessed   = 6
+)
+
+// cellColour is the background (transparent = none) and text colour of one cell.
+type cellColour struct {
+	background, text color.NRGBA
+}
+
+// heatColour blends from the low to the high heatmap colour, fraction 0 .. 1.
+func heatColour(fraction float64) color.NRGBA {
+	blend := func(low, high uint8) uint8 {
+		return uint8(math.Round(float64(low) + fraction*(float64(high)-float64(low))))
+	}
+	return color.NRGBA{R: blend(colourHeatLow.R, colourHeatHigh.R), G: blend(colourHeatLow.G, colourHeatHigh.G),
+		B: blend(colourHeatLow.B, colourHeatHigh.B), A: 255}
+}
+
+// heatRange is the lowest and highest processed mean in the table; found is
+// false when there is none.
+func heatRange(results []TimedResult) (low, high float64, found bool) {
+	low, high = math.Inf(1), math.Inf(-1)
+	for _, result := range results {
+		if !math.IsNaN(result.MeanProcessed) {
+			low, high = math.Min(low, result.MeanProcessed), math.Max(high, result.MeanProcessed)
+		}
+	}
+	return low, high, !math.IsInf(low, 1)
+}
+
+// cellColours colours one table row: the processed columns sit on the blue
+// band; with the heatmap on, the processed mean is coloured by its place
+// between the table's lowest and highest mean (deep colours get white text),
+// and an sd processed above the CV flag (sd / |mean|) turns amber. result is
+// nil for the header.
+func (application *App) cellColours(result *TimedResult, low, high float64) [resultColumns]cellColour {
+	var colours [resultColumns]cellColour
+	for column := range colours {
+		colours[column].text = color.NRGBA{A: 255}
+		if result == nil {
+			colours[column].text = colourMuted
+		}
+		if processedColumns[column] {
+			colours[column].background = colourProcessedShade
+		}
+	}
+	if result == nil || !application.settings.Heatmap || math.IsNaN(result.MeanProcessed) {
+		return colours
+	}
+	fraction := 0.5
+	if high > low {
+		fraction = (result.MeanProcessed - low) / (high - low)
+	}
+	colours[columnMeanProcessed].background = heatColour(fraction)
+	if fraction > 0.55 {
+		colours[columnMeanProcessed].text = colourCard
+	}
+	if result.MeanProcessed != 0 &&
+		result.SdProcessed/math.Abs(result.MeanProcessed)*100 > application.settings.CVFlagPercent {
+		colours[columnSdProcessed] = cellColour{background: colourCVFlag, text: colourCVFlagText}
+	}
+	return colours
+}
+
+// resultColumns is the number of number columns in the timed averages table
+// (the note column comes after them).
+const resultColumns = 8
+
+// resultRow holds one table row's selectable cells, its note editor and
+// when the note was last edited.
+type resultRow struct {
+	cells    [resultColumns]widget.Selectable
+	note     widget.Editor
+	lastEdit time.Time
+}
+
+// noteSaveDelay is how long after the last keystroke a changed note is saved.
+const noteSaveDelay = time.Second
+
+// layoutResults is the table of timed averages, oldest at the top. A short
+// list starts at the top; each new result scrolls the list to it at the
+// bottom, and between results the list scrolls freely. Every number cell is
+// selectable text (copy with Cmd+C / Ctrl+C); the last column is an editable
+// note. "Clear & new file" starts new recording files while acquiring.
+func (application *App) layoutResults(gtx C) D {
+	results := application.session.Timed
+	widgets := application.widgets
+	if widgets.newFile.Clicked(gtx) {
+		application.newRecordingFile()
+		results = application.session.Timed
+	}
+	if len(results) > widgets.resultsShown {
+		widgets.resultsList.ScrollTo(len(results) - 1)
+	}
+	widgets.resultsShown = len(results)
+	for len(widgets.resultRows) < len(results) {
+		row := &resultRow{note: widget.Editor{SingleLine: true, Submit: true}}
+		row.note.SetText(results[len(widgets.resultRows)].Note)
+		widgets.resultRows = append(widgets.resultRows, row)
+	}
+	for index, row := range widgets.resultRows[:len(results)] {
+		application.updateNote(gtx, index, row)
+	}
+	return application.card(gtx, "", func(gtx C) D {
+		weights := []float32{0.4, 0.9, 0.6, 1.2, 0.8, 1.4, 1, 1.3, 2.6}
+
+		low, high, _ := heatRange(results)
+
+		// One table row: the number cells, selectable in result rows, then
+		// the note (its editor in result rows, its title in the header)
+		row := func(gtx C, cells []string, colours [resultColumns]cellColour, result *resultRow) D {
+			children := make([]layout.FlexChild, 0, len(cells)+1)
+			for column, cell := range cells {
+				children = append(children, layout.Flexed(weights[column], func(gtx C) D {
+					label := material.Body2(application.theme, cell)
+					label.Color = colours[column].text
+					if result != nil {
+						label.State = &result.cells[column]
+					}
+					if colours[column].background.A == 0 {
+						return label.Layout(gtx)
+					}
+
+					// A coloured cell fills its whole column width
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return layout.Background{}.Layout(gtx,
+						func(gtx C) D {
+							paint.FillShape(gtx.Ops, colours[column].background, clip.Rect{Max: gtx.Constraints.Min}.Op())
+							return D{Size: gtx.Constraints.Min}
+						},
+						func(gtx C) D {
+							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, label.Layout)
+						})
+				}))
+			}
+			children = append(children, layout.Flexed(weights[resultColumns], func(gtx C) D {
+				if result == nil {
+					return application.text("note", colourMuted)(gtx)
+				}
+				editor := material.Editor(application.theme, &result.note, "add note")
+				editor.TextSize = unit.Sp(14)
+				editor.HintColor = colourBorder
+				return editor.Layout(gtx)
+			}))
+			return layout.Flex{}.Layout(gtx, children...)
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							label := material.Subtitle2(application.theme, "Timed averages")
+							label.Font.Weight = 600
+							return label.Layout(gtx)
+						}),
+						layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
+						layout.Rigid(application.layoutHeatmapControls),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
+						layout.Rigid(func(gtx C) D {
+							if !application.session.Active {
+								gtx = gtx.Disabled()
+							}
+							return application.smallButton(gtx, &widgets.newFile, "Clear & new file")
+						}),
+					)
+				})
+			}),
+			layout.Rigid(func(gtx C) D {
+				return row(gtx, []string{"#", "start", "length", "mean kept fA", "sd kept", "mean processed fA",
+					"sd processed", "used / rej / miss"}, application.cellColours(nil, low, high), nil)
+			}),
+			layout.Rigid(func(gtx C) D {
+				return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx C) D {
+					rule := image.Rect(0, 0, gtx.Constraints.Max.X, gtx.Dp(1))
+					paint.FillShape(gtx.Ops, colourBorder, clip.Rect(rule).Op())
+					return D{Size: rule.Max}
+				})
+			}),
+			layout.Rigid(func(gtx C) D {
+				if len(results) > 0 {
+					return D{}
+				}
+				return application.text("None yet. Press Enter or \"Measure\" during acquisition.", colourMuted)(gtx)
+			}),
+			layout.Flexed(1, func(gtx C) D {
+				defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+				return material.List(application.theme, &widgets.resultsList).Layout(gtx, len(results),
+					func(gtx C, position int) D {
+						result := results[position]
+						return row(gtx, []string{
+							fmt.Sprint(result.Number), result.StartClock[11:], fmt.Sprintf("%g s", result.LengthSeconds),
+							formatFemtoamps(result.MeanKept, 2), formatFemtoamps(result.SdKept, 2),
+							formatFemtoamps(result.MeanProcessed, 2), formatFemtoamps(result.SdProcessed, 2),
+							fmt.Sprintf("%d / %d / %d", result.Used, result.Rejected, result.Missing),
+						}, application.cellColours(&result, low, high), widgets.resultRows[position])
+					})
+			}),
+		)
+	})
+}
+
+// layoutHeatmapControls: the Heatmap toggle and, while it is on, the scale
+// end values and the CV flag threshold.
+func (application *App) layoutHeatmapControls(gtx C) D {
+	settings := &application.settings
+	widgets := application.widgets
+	if widgets.heatmap.Clicked(gtx) {
+		settings.Heatmap = !settings.Heatmap
+		application.settingsChanged()
+	}
+	children := []layout.FlexChild{}
+	if settings.Heatmap {
+		if low, high, found := heatRange(application.session.Timed); found {
+			children = append(children,
+				layout.Rigid(application.text(formatFemtoamps(low, 2), colourMuted)),
+				layout.Rigid(func(gtx C) D {
+					return layout.Inset{Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
+						size := image.Pt(gtx.Dp(70), gtx.Dp(12))
+						for x := 0; x < size.X; x++ {
+							column := image.Rect(x, 0, x+1, size.Y)
+							paint.FillShape(gtx.Ops, heatColour(float64(x)/float64(size.X-1)), clip.Rect(column).Op())
+						}
+						return D{Size: size}
+					})
+				}),
+				layout.Rigid(application.text(formatFemtoamps(high, 2)+" fA", colourMuted)),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
+			)
+		}
+		children = append(children, layout.Rigid(func(gtx C) D {
+			gtx.Constraints.Max.X = gtx.Dp(250)
+			direction, dimensions := application.stepperRow(gtx, &widgets.cvFlag, "Flag CV >",
+				fmt.Sprintf("%g %%", settings.CVFlagPercent))
+			if direction != 0 {
+				settings.CVFlagPercent = stepLadder(ladderCVFlagPercent, settings.CVFlagPercent, direction)
+				application.settingsChanged()
+			}
+			return dimensions
+		}), layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout))
+	}
+	children = append(children, layout.Rigid(func(gtx C) D {
+		caption := "Heatmap"
+		if settings.Heatmap {
+			caption = "Heatmap off"
+		}
+		return application.smallButton(gtx, &widgets.heatmap, caption)
+	}))
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+}
+
+// updateNote saves a changed note when its field loses focus or one second
+// after the last keystroke (Enter is handled in handleKeys).
+func (application *App) updateNote(gtx C, index int, row *resultRow) {
+	for {
+		received, ok := row.note.Update(gtx)
+		if !ok {
+			break
+		}
+		if _, changed := received.(widget.ChangeEvent); changed {
+			row.lastEdit = gtx.Now
+		}
+	}
+	if row.note.Text() == application.session.Timed[index].Note {
+		return
+	}
+	if !gtx.Focused(&row.note) || gtx.Now.Sub(row.lastEdit) >= noteSaveDelay {
+		application.session.SetNote(index, row.note.Text())
+		return
+	}
+	gtx.Execute(op.InvalidateCmd{At: row.lastEdit.Add(noteSaveDelay)})
+}
+
+// layoutPanel is the right side: timed average and processing controls.
+func (application *App) layoutPanel(gtx C) D {
+	width := gtx.Dp(400)
+	gtx.Constraints.Min.X, gtx.Constraints.Max.X = width, width
+	sections := []layout.Widget{
+		application.layoutTimedControls,
+		application.layoutAlignment,
+		application.layoutRejection,
+		application.layoutStages,
+	}
+	return material.List(application.theme, &application.widgets.panelList).Layout(gtx, len(sections),
+		func(gtx C, index int) D { return sections[index](gtx) })
+}
+
+// layoutTimedControls: length, Measure / Cancel and progress.
+func (application *App) layoutTimedControls(gtx C) D {
+	settings := &application.settings
+	widgets := application.widgets
+	session := &application.session
+	if widgets.timedStart.Clicked(gtx) {
+		application.startTimed()
+	}
+	if widgets.timedCancel.Clicked(gtx) {
+		session.Pending = nil
+	}
+	return application.card(gtx, "Timed average", func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				direction, dimensions := application.stepperRow(gtx, &widgets.timedLength, "Length",
+					fmt.Sprintf("%g s", settings.TimedSeconds))
+				if direction != 0 {
+					settings.TimedSeconds = stepLadder(ladderTimedSeconds, settings.TimedSeconds, direction)
+					application.settingsChanged()
+				}
+				return dimensions
+			}),
+			layout.Rigid(func(gtx C) D {
+				direction, dimensions := application.stepperRow(gtx, &widgets.stabilityK, "Stable if drift <",
+					fmt.Sprintf("%g × noise sd", settings.StabilityK))
+				if direction != 0 {
+					settings.StabilityK = stepLadder(ladderStabilityK, settings.StabilityK, direction)
+					application.settingsChanged()
+				}
+				return dimensions
+			}),
+			layout.Rigid(func(gtx C) D {
+				return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							if !session.Active || session.Pending != nil {
+								gtx = gtx.Disabled()
+							}
+							return material.Button(application.theme, &widgets.timedStart, "Measure (Enter)").Layout(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+						layout.Rigid(func(gtx C) D {
+							if session.Pending == nil {
+								return D{}
+							}
+							return application.smallButton(gtx, &widgets.timedCancel, "Cancel")
+						}),
+					)
+				})
+			}),
+			layout.Rigid(func(gtx C) D {
+				return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, application.text(application.timedStatus(), colourMuted))
+			}),
+		)
+	})
+}
+
+// timedStatus describes the running timed average, or where results go.
+func (application *App) timedStatus() string {
+	session := &application.session
+	if pending := session.Pending; pending != nil {
+		received := len(session.Raw) - pending.StartIndex
+		total := pending.EndIndex - pending.StartIndex
+		if received < total {
+			return fmt.Sprintf("#%d measuring %.1f / %g s", pending.Number, float64(received)/samplesPerSecond,
+				pending.LengthSeconds)
+		}
+		waiting := pending.EndIndex - application.processor.ProvisionalFrom(application.settings.Processing)
+		return fmt.Sprintf("#%d settling: filters need %.1f s more data", pending.Number,
+			float64(waiting)/samplesPerSecond)
+	}
+	if session.TimedName != "" {
+		return "Saved to " + session.TimedName
+	}
+	return "Saved to a timed_... file from the first result. Mean kept = raw after rejection; " +
+		"mean processed = after the whole chain."
+}
+
+// layoutAlignment: centred or causal filters.
+func (application *App) layoutAlignment(gtx C) D {
+	widgets := application.widgets
+	if widgets.alignment.Update(gtx) {
+		application.settings.Processing.Alignment = Alignment(widgets.alignment.Value)
+		application.settingsChanged()
+	}
+	_, forward := application.settings.Processing.reach()
+	note := fmt.Sprintf("Newest %.1f s is provisional (grey band).", float64(forward)/samplesPerSecond)
+	if application.settings.Processing.Alignment == AlignCausal {
+		note = "Outputs use past samples only: final at once, lag behind steps."
+	}
+	return application.card(gtx, "Filter alignment", func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return layout.Flex{}.Layout(gtx,
+					layout.Rigid(material.RadioButton(application.theme, &widgets.alignment, string(AlignCentred),
+						"Centred (zero lag)").Layout),
+					layout.Rigid(material.RadioButton(application.theme, &widgets.alignment, string(AlignCausal),
+						"Causal (realtime)").Layout),
+				)
+			}),
+			layout.Rigid(application.text(note, colourMuted)),
+		)
+	})
+}
+
+// layoutRejection: rejection mode, its parameters and how much it rejects.
+func (application *App) layoutRejection(gtx C) D {
+	widgets := application.widgets
+	rejection := &application.settings.Processing.Rejection
+	alignment := application.settings.Processing.Alignment
+	if widgets.rejectionMode.Update(gtx) {
+		rejection.Mode = RejectionMode(widgets.rejectionMode.Value)
+		application.settingsChanged()
+	}
+	rejectedCount, receivedCount := 0, 0
+	for index, flag := range application.processor.result.rejected {
+		if flag {
+			rejectedCount++
+		}
+		if !math.IsNaN(application.session.Raw[index]) {
+			receivedCount++
+		}
+	}
+	children := []layout.FlexChild{
+		layout.Rigid(func(gtx C) D {
+			return layout.Flex{}.Layout(gtx,
+				layout.Rigid(material.RadioButton(application.theme, &widgets.rejectionMode, string(RejectOff), "Off").Layout),
+				layout.Rigid(material.RadioButton(application.theme, &widgets.rejectionMode, string(RejectNoise),
+					"k × noise sd").Layout),
+				layout.Rigid(material.RadioButton(application.theme, &widgets.rejectionMode, string(RejectLevel),
+					"k × baseline").Layout),
+			)
+		}),
+	}
+	if rejection.Mode != RejectOff {
+		children = append(children, layout.Rigid(func(gtx C) D {
+			direction, dimensions := application.stepperRow(gtx, &widgets.baselineWindow, "Baseline median",
+				formatWindow(rejection.BaselineSeconds, alignment))
+			if direction != 0 {
+				rejection.BaselineSeconds = stepLadder(ladderWindowSeconds, rejection.BaselineSeconds, direction)
+				application.settingsChanged()
+			}
+			return dimensions
+		}))
+	}
+	if rejection.Mode == RejectNoise {
+		children = append(children,
+			layout.Rigid(func(gtx C) D {
+				direction, dimensions := application.stepperRow(gtx, &widgets.noiseWindow, "Noise sd window",
+					formatWindow(rejection.NoiseSeconds, alignment))
+				if direction != 0 {
+					rejection.NoiseSeconds = stepLadder(ladderNoiseSeconds, rejection.NoiseSeconds, direction)
+					application.settingsChanged()
+				}
+				return dimensions
+			}),
+			layout.Rigid(func(gtx C) D {
+				direction, dimensions := application.stepperRow(gtx, &widgets.noiseK, "Reject beyond",
+					fmt.Sprintf("%g × sd", rejection.NoiseK))
+				if direction != 0 {
+					rejection.NoiseK = stepLadder(ladderNoiseK, rejection.NoiseK, direction)
+					application.settingsChanged()
+				}
+				return dimensions
+			}),
+			layout.Rigid(application.text("Rejects |x − baseline| > k × robust noise sd (1.4826 × median |x − baseline|).",
+				colourMuted)),
+		)
+	}
+	if rejection.Mode == RejectLevel {
+		children = append(children,
+			layout.Rigid(func(gtx C) D {
+				direction, dimensions := application.stepperRow(gtx, &widgets.levelK, "k", fmt.Sprintf("%g", rejection.LevelK))
+				if direction != 0 {
+					rejection.LevelK = stepLadder(ladderLevelK, rejection.LevelK, direction)
+					application.settingsChanged()
+				}
+				return dimensions
+			}),
+			layout.Rigid(application.text(fmt.Sprintf("Rejects |x − baseline| > %.0f %% of |baseline|.",
+				(rejection.LevelK-1)*100), colourMuted)),
+		)
+	}
+	if rejection.Mode != RejectOff && receivedCount > 0 {
+		share := float64(rejectedCount) / float64(receivedCount)
+		summary := fmt.Sprintf("Rejected %d of %d samples (%.2f %%)", rejectedCount, receivedCount, share*100)
+		colour := colourMuted
+		if share > 0.5 {
+			colour = colourWarning
+			summary += ". Most samples rejected: the baseline may be near zero for the level rule."
+		}
+		children = append(children, layout.Rigid(application.text(summary, colour)))
+	}
+	return application.card(gtx, "Rejection (before filters)", func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	})
+}
+
+// layoutStages: the ordered filter chain and the buttons that add stages.
+func (application *App) layoutStages(gtx C) D {
+	processing := &application.settings.Processing
+	widgets := application.widgets
+	for len(widgets.stageRows) < len(processing.Stages) {
+		row := new(stageRow)
+		row.enabled.Value = processing.Stages[len(widgets.stageRows)].Enabled
+		widgets.stageRows = append(widgets.stageRows, row)
+	}
+	application.handleStageButtons(gtx)
+
+	children := []layout.FlexChild{}
+	for index := range processing.Stages {
+		children = append(children, layout.Rigid(func(gtx C) D { return application.layoutStage(gtx, index) }))
+	}
+	if len(processing.Stages) == 0 {
+		children = append(children, layout.Rigid(application.text("No filters: the processed trace is the kept raw signal.",
+			colourMuted)))
+	}
+	children = append(children, layout.Rigid(func(gtx C) D {
+		return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx C) D {
+			rows := []layout.FlexChild{}
+			for start := 0; start < len(stageKindsInOrder); start += 3 {
+				kinds := stageKindsInOrder[start:min(start+3, len(stageKindsInOrder))]
+				rows = append(rows, layout.Rigid(func(gtx C) D {
+					buttons := []layout.FlexChild{}
+					for _, kind := range kinds {
+						buttons = append(buttons, layout.Rigid(func(gtx C) D {
+							return layout.Inset{Right: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
+								return application.smallButton(gtx, widgets.addStage[kind], "+ "+shortStageName(kind))
+							})
+						}))
+					}
+					return layout.Flex{}.Layout(gtx, buttons...)
+				}))
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+		})
+	}))
+	return application.card(gtx, "Filter chain (in order)", func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	})
+}
+
+// shortStageName is the label of an "add stage" button.
+func shortStageName(kind StageKind) string {
+	switch kind {
+	case StageExponential:
+		return "EMA"
+	case StageButterworth:
+		return "Butterworth"
+	case StageSavGol:
+		return "Savitzky-Golay"
+	case StageBlock:
+		return "Block avg"
+	case StageMedian:
+		return "Median"
+	}
+	return "Moving avg"
+}
+
+// handleStageButtons applies add, move, remove and enable clicks.
+func (application *App) handleStageButtons(gtx C) {
+	processing := &application.settings.Processing
+	widgets := application.widgets
+	for _, kind := range stageKindsInOrder {
+		if widgets.addStage[kind].Clicked(gtx) {
+			processing.Stages = append(processing.Stages, defaultStage(kind))
+			row := new(stageRow)
+			row.enabled.Value = true
+			widgets.stageRows = append(widgets.stageRows, row)
+			application.settingsChanged()
+		}
+	}
+	for index := 0; index < len(processing.Stages); index++ {
+		row := widgets.stageRows[index]
+		switch {
+		case row.enabled.Update(gtx):
+			processing.Stages[index].Enabled = row.enabled.Value
+		case row.up.Clicked(gtx) && index > 0:
+			application.swapStages(index, index-1)
+		case row.down.Clicked(gtx) && index < len(processing.Stages)-1:
+			application.swapStages(index, index+1)
+		case row.remove.Clicked(gtx):
+			processing.Stages = append(processing.Stages[:index], processing.Stages[index+1:]...)
+			widgets.stageRows = append(widgets.stageRows[:index], widgets.stageRows[index+1:]...)
+		default:
+			continue
+		}
+		application.settingsChanged()
+	}
+}
+
+// swapStages swaps two stages together with their controls.
+func (application *App) swapStages(first, second int) {
+	stages := application.settings.Processing.Stages
+	rows := application.widgets.stageRows
+	stages[first], stages[second] = stages[second], stages[first]
+	rows[first], rows[second] = rows[second], rows[first]
+}
+
+// layoutStage draws one stage: enable box, move / remove buttons and its
+// parameters.
+func (application *App) layoutStage(gtx C, index int) D {
+	processing := &application.settings.Processing
+	stage := &processing.Stages[index]
+	row := application.widgets.stageRows[index]
+
+	// Parameters per kind: label, shown value, ladder and the field it steps
+	type parameter struct {
+		control *stepper
+		label   string
+		value   string
+		ladder  []float64
+		field   *float64
+		integer *int
+	}
+	var parameters []parameter
+	switch stage.Kind {
+	case StageMean, StageMedian:
+		parameters = []parameter{{&row.first, "Window", formatWindow(stage.Seconds, processing.Alignment),
+			ladderWindowSeconds, &stage.Seconds, nil}}
+	case StageExponential:
+		parameters = []parameter{{&row.first, "Time constant", fmt.Sprintf("%g s", stage.Seconds), ladderTauSeconds,
+			&stage.Seconds, nil}}
+	case StageBlock:
+		parameters = []parameter{{&row.first, "Block", fmt.Sprintf("%g s", stage.Seconds), ladderBlockSeconds,
+			&stage.Seconds, nil}}
+	case StageButterworth:
+		parameters = []parameter{
+			{&row.first, "Cutoff", fmt.Sprintf("%g Hz", stage.CutoffHz), ladderCutoffHz, &stage.CutoffHz, nil},
+			{&row.second, "Order", fmt.Sprint(stage.Order), ladderButterOrder, nil, &stage.Order},
+		}
+	case StageSavGol:
+		parameters = []parameter{
+			{&row.first, "Window", formatWindow(stage.Seconds, processing.Alignment), ladderSavGolSeconds,
+				&stage.Seconds, nil},
+			{&row.second, "Polynomial order", fmt.Sprint(stage.PolyOrder), ladderPolyOrder, nil, &stage.PolyOrder},
+		}
+	}
+
+	children := []layout.FlexChild{
+		layout.Rigid(func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					return application.text(fmt.Sprintf("%d.", index+1), colourMuted)(gtx)
+				}),
+				layout.Flexed(1, material.CheckBox(application.theme, &row.enabled, stageNames[stage.Kind]).Layout),
+				layout.Rigid(func(gtx C) D { return application.smallButton(gtx, &row.up, "↑") }),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
+				layout.Rigid(func(gtx C) D { return application.smallButton(gtx, &row.down, "↓") }),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
+				layout.Rigid(func(gtx C) D { return application.smallButton(gtx, &row.remove, "✕") }),
+			)
+		}),
+	}
+	for _, item := range parameters {
+		children = append(children, layout.Rigid(func(gtx C) D {
+			direction, dimensions := application.stepperRow(gtx, item.control, item.label, item.value)
+			if direction == 0 {
+				return dimensions
+			}
+			if item.field != nil {
+				*item.field = stepLadder(item.ladder, *item.field, direction)
+			} else {
+				*item.integer = int(stepLadder(item.ladder, float64(*item.integer), direction))
+			}
+			application.settingsChanged()
+			return dimensions
+		}))
+	}
+	if stage.Kind == StageSavGol && stage.PolyOrder >= secondsToSamples(stage.Seconds) {
+		children = append(children, layout.Rigid(application.text("Order is lowered to fit the window.",
+			colourWarning)))
+	}
+	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+	})
+}
+
+// settingsChanged marks the settings for saving after this frame.
+func (application *App) settingsChanged() {
+	application.dirty = true
+}

@@ -1,0 +1,723 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"math"
+	"strings"
+	"time"
+
+	"gioui.org/f32"
+	"gioui.org/io/event"
+	"gioui.org/io/key"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
+	"gioui.org/unit"
+	"gioui.org/widget/material"
+)
+
+// Graph colours.
+var (
+	colourBackground  = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	colourGrid        = color.NRGBA{R: 232, G: 234, B: 238, A: 255}
+	colourAxisText    = color.NRGBA{R: 96, G: 104, B: 116, A: 255}
+	colourBorder      = color.NRGBA{R: 200, G: 204, B: 212, A: 255}
+	colourRaw         = color.NRGBA{R: 150, G: 160, B: 175, A: 170}
+	colourProcessed   = color.NRGBA{R: 26, G: 86, B: 190, A: 255}
+	colourBaseline    = color.NRGBA{R: 40, G: 150, B: 90, A: 200}
+	colourRejected    = color.NRGBA{R: 214, G: 60, B: 60, A: 230}
+	colourTimedBand   = color.NRGBA{R: 242, G: 177, B: 52, A: 45}
+	colourTimedLine   = color.NRGBA{R: 200, G: 120, B: 0, A: 255}
+	colourProvisional = color.NRGBA{R: 120, G: 130, B: 145, A: 22}
+	colourCursor      = color.NRGBA{R: 60, G: 66, B: 80, A: 140}
+	colourReadoutBack = color.NRGBA{R: 255, G: 255, B: 255, A: 235}
+)
+
+// GraphData is what the graph draws; every series is indexed by session sample.
+type GraphData struct {
+	Raw             []float64
+	Kept            []float64
+	Processed       []float64
+	Baseline        []float64
+	Rejected        []bool
+	Timed           []TimedResult
+	Pending         *TimedResult
+	ProvisionalFrom int
+	SpanSeconds     float64
+	ShowRaw         bool
+	ShowRejected    bool
+	ShowProcessed   bool
+	ShowBaseline    bool
+	ShowTimed       bool
+}
+
+// Graph is the zoomable, pannable time plot. While Follow is set it shows the
+// newest SpanSeconds; scrolling or dragging freezes the view until Follow is
+// set again. The y axis is dynamic (fitted with headroom and held, see
+// updateValueRange) or frozen at yLow .. yHigh; Shift+wheel and Shift+drag
+// adjust it by hand and freeze it.
+type Graph struct {
+	Follow        bool
+	YFrozen       bool
+	viewStart     float64
+	viewEnd       float64
+	yLow          float64
+	yHigh         float64
+	fitRequested  bool
+	refitNeeded   bool
+	lastView      viewKey
+	underusedFrom time.Time
+	dragging      bool
+	dragValue     bool
+	dragX         float32
+	dragY         float32
+	hovering      bool
+	hoverX        float32
+	hoverY        float32
+}
+
+// viewKey identifies the time view the user chose: following with a span,
+// or a fixed window. A change of it refits a dynamic y axis.
+type viewKey struct {
+	follow     bool
+	span       float64
+	start, end float64
+}
+
+// Dynamic y axis: headroom added on each side when fitting (fraction of the
+// data span), and the share of the height below which the data counts as
+// using too little of it, for how long, before the range is tightened.
+const (
+	dynamicHeadroom   = 0.25
+	fitButtonHeadroom = 0.08
+	underusedShare    = 0.25
+	underusedTime     = 10 * time.Second
+)
+
+// FreezeY holds the y range now on screen.
+func (graph *Graph) FreezeY() {
+	graph.YFrozen = true
+}
+
+// DynamicY returns to the dynamic y axis, starting with a fresh fit.
+func (graph *Graph) DynamicY() {
+	graph.YFrozen = false
+	graph.fitRequested = false
+	graph.refitNeeded = true
+}
+
+// FitY fits the y axis once to the visible data at the next frame, then
+// holds that range.
+func (graph *Graph) FitY() {
+	graph.fitRequested = true
+}
+
+// YHeld reports whether the y range is frozen or about to be.
+func (graph *Graph) YHeld() bool {
+	return graph.YFrozen || graph.fitRequested
+}
+
+// plotArea is the pixel rectangle of the data inside the axes, with the
+// visible time and value ranges.
+type plotArea struct {
+	rect                image.Rectangle
+	timeStart, timeEnd  float64
+	valueLow, valueHigh float64
+}
+
+// x converts seconds to a pixel column.
+func (area plotArea) x(seconds float64) float32 {
+	fraction := (seconds - area.timeStart) / (area.timeEnd - area.timeStart)
+	return float32(area.rect.Min.X) + float32(fraction)*float32(area.rect.Dx())
+}
+
+// y converts fA to a pixel row.
+func (area plotArea) y(value float64) float32 {
+	return float32(area.yPrecise(value))
+}
+
+// yPrecise converts fA to a pixel row in float64, for values far off scale.
+func (area plotArea) yPrecise(value float64) float64 {
+	fraction := (value - area.valueLow) / (area.valueHigh - area.valueLow)
+	return float64(area.rect.Max.Y) - fraction*float64(area.rect.Dy())
+}
+
+// rowVisible reports whether a pixel row is inside the plot.
+func (area plotArea) rowVisible(row float64) bool {
+	return row >= float64(area.rect.Min.Y) && row <= float64(area.rect.Max.Y)
+}
+
+// valueAt converts a pixel row to fA.
+func (area plotArea) valueAt(y float32) float64 {
+	fraction := float64(float32(area.rect.Max.Y)-y) / float64(area.rect.Dy())
+	return area.valueLow + fraction*(area.valueHigh-area.valueLow)
+}
+
+// secondsAt converts a pixel column to seconds.
+func (area plotArea) secondsAt(x float32) float64 {
+	fraction := float64(x-float32(area.rect.Min.X)) / float64(area.rect.Dx())
+	return area.timeStart + fraction*(area.timeEnd-area.timeStart)
+}
+
+// Layout handles the mouse and draws the graph into the whole space given.
+func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data GraphData) layout.Dimensions {
+	size := gtx.Constraints.Max
+	area := plotArea{rect: image.Rect(gtx.Dp(84), gtx.Dp(14), size.X-gtx.Dp(18), size.Y-gtx.Dp(34))}
+	if area.rect.Dx() < 20 || area.rect.Dy() < 20 {
+		return layout.Dimensions{Size: size}
+	}
+	totalSeconds := float64(len(data.Raw)) / samplesPerSecond
+	graph.updateTimeRange(totalSeconds, data.SpanSeconds)
+	area.timeStart, area.timeEnd = graph.viewStart, graph.viewEnd
+	area.valueLow, area.valueHigh = graph.yLow, graph.yHigh
+	graph.handlePointer(gtx, area, totalSeconds)
+	area.timeStart, area.timeEnd = graph.viewStart, graph.viewEnd
+
+	// Visible samples and the y range for them
+	first := max(0, int(math.Floor(area.timeStart*samplesPerSecond)))
+	last := min(len(data.Raw), int(math.Ceil(area.timeEnd*samplesPerSecond))+1)
+	graph.updateValueRange(gtx.Now, data, first, last)
+	area.valueLow, area.valueHigh = graph.yLow, graph.yHigh
+
+	paint.FillShape(gtx.Ops, colourBackground, clip.Rect{Max: size}.Op())
+	graph.drawGrid(gtx, theme, area)
+
+	// Everything inside the plot is clipped to it
+	plotClip := clip.Rect(area.rect).Push(gtx.Ops)
+	if data.ProvisionalFrom < len(data.Raw) {
+		left := area.x(float64(data.ProvisionalFrom) / samplesPerSecond)
+		fillRect(gtx, f32.Pt(left, float32(area.rect.Min.Y)), f32.Pt(float32(area.rect.Max.X), float32(area.rect.Max.Y)),
+			colourProvisional)
+	}
+	if data.ShowTimed {
+		drawTimedBands(gtx, theme, area, data)
+	}
+	if data.ShowRaw {
+		strokeSeries(gtx, area, data.Kept, first, last, colourRaw, 1)
+	}
+	if data.ShowBaseline && data.Baseline != nil {
+		strokeSeries(gtx, area, data.Baseline, first, last, colourBaseline, 1.2)
+	}
+	if data.ShowProcessed {
+		strokeSeries(gtx, area, data.Processed, first, last, colourProcessed, 2)
+	}
+	if data.ShowRejected {
+		drawRejected(gtx, area, data, first, last)
+	}
+	if data.ShowTimed {
+		drawTimedMeans(gtx, theme, area, data)
+	}
+	plotClip.Pop()
+
+	strokeRectangle(gtx, area.rect, colourBorder)
+	if graph.hovering && image.Pt(int(graph.hoverX), int(graph.hoverY)).In(area.rect) {
+		graph.drawReadout(gtx, theme, area, data)
+	}
+	return layout.Dimensions{Size: size}
+}
+
+// updateTimeRange sets the view for follow mode: the newest span seconds, or
+// everything when span is 0.
+func (graph *Graph) updateTimeRange(totalSeconds, span float64) {
+	if !graph.Follow && graph.viewEnd > graph.viewStart {
+		return
+	}
+	if span <= 0 {
+		graph.viewStart, graph.viewEnd = 0, math.Max(totalSeconds, 10)
+		return
+	}
+	graph.viewEnd = math.Max(totalSeconds, span)
+	graph.viewStart = graph.viewEnd - span
+}
+
+// handlePointer: wheel zooms time around the mouse, horizontal scroll and
+// drag pan; both stop following. With Shift held the wheel zooms and the
+// drag pans the y axis instead, which freezes it. The mouse position drives
+// the readout. area holds the y range of the previous frame.
+func (graph *Graph) handlePointer(gtx layout.Context, area plotArea, totalSeconds float64) {
+	areaStack := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+	event.Op(gtx.Ops, graph)
+	areaStack.Pop()
+	for {
+		received, ok := gtx.Event(pointer.Filter{
+			Target:  graph,
+			Kinds:   pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Move | pointer.Leave | pointer.Enter | pointer.Scroll,
+			ScrollX: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20},
+			ScrollY: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20},
+		})
+		if !ok {
+			break
+		}
+		pointerEvent, isPointer := received.(pointer.Event)
+		if !isPointer {
+			continue
+		}
+		width := graph.viewEnd - graph.viewStart
+		shiftHeld := pointerEvent.Modifiers.Contain(key.ModShift)
+		switch pointerEvent.Kind {
+		case pointer.Scroll:
+			if shiftHeld && graph.yHigh > graph.yLow {
+				graph.zoomValues(area, pointerEvent)
+				continue
+			}
+			if pointerEvent.Scroll.Y != 0 {
+				anchor := area.secondsAt(pointerEvent.Position.X)
+				factor := math.Exp(float64(pointerEvent.Scroll.Y) / 400)
+				newWidth := math.Min(math.Max(width*factor, 1), math.Max(totalSeconds, 10)*4)
+				graph.viewStart = anchor - (anchor-graph.viewStart)*newWidth/width
+				graph.viewEnd = graph.viewStart + newWidth
+			}
+			if pointerEvent.Scroll.X != 0 {
+				shift := float64(pointerEvent.Scroll.X) / float64(area.rect.Dx()) * width
+				graph.viewStart, graph.viewEnd = graph.viewStart+shift, graph.viewEnd+shift
+			}
+			graph.Follow = false
+		case pointer.Press:
+			gtx.Execute(key.FocusCmd{})
+			graph.dragging, graph.dragX, graph.dragY = true, pointerEvent.Position.X, pointerEvent.Position.Y
+			graph.dragValue = shiftHeld
+		case pointer.Drag:
+			if graph.dragging && graph.dragValue && graph.yHigh > graph.yLow {
+				shift := float64(pointerEvent.Position.Y-graph.dragY) / float64(area.rect.Dy()) * (graph.yHigh - graph.yLow)
+				graph.yLow, graph.yHigh = graph.yLow+shift, graph.yHigh+shift
+				graph.dragY = pointerEvent.Position.Y
+				graph.YFrozen, graph.fitRequested = true, false
+			} else if graph.dragging {
+				shift := float64(graph.dragX-pointerEvent.Position.X) / float64(area.rect.Dx()) * width
+				graph.viewStart, graph.viewEnd = graph.viewStart+shift, graph.viewEnd+shift
+				graph.dragX = pointerEvent.Position.X
+				graph.Follow = false
+			}
+			graph.hoverX, graph.hoverY = pointerEvent.Position.X, pointerEvent.Position.Y
+		case pointer.Release, pointer.Cancel:
+			graph.dragging = false
+		case pointer.Move, pointer.Enter:
+			graph.hovering = true
+			graph.hoverX, graph.hoverY = pointerEvent.Position.X, pointerEvent.Position.Y
+		case pointer.Leave:
+			graph.hovering = false
+		}
+	}
+}
+
+// zoomValues zooms the y axis around the value under the mouse. A mouse
+// wheel with Shift may arrive as horizontal scroll, so either axis counts.
+func (graph *Graph) zoomValues(area plotArea, pointerEvent pointer.Event) {
+	amount := pointerEvent.Scroll.Y
+	if amount == 0 {
+		amount = pointerEvent.Scroll.X
+	}
+	anchor := area.valueAt(pointerEvent.Position.Y)
+	factor := math.Exp(float64(amount) / 400)
+	graph.yLow = anchor - (anchor-graph.yLow)*factor
+	graph.yHigh = anchor + (graph.yHigh-anchor)*factor
+	graph.YFrozen, graph.fitRequested = true, false
+}
+
+// updateValueRange sets the y range. Fit pressed: a tight fit, then frozen.
+// Frozen: unchanged. Dynamic: the range is fitted with headroom and then
+// held; it is refitted when the visible data overflows it, when the data
+// has used less than a quarter of the height for 10 s, and when the time
+// view changes (span, time zoom or pan, back to live).
+func (graph *Graph) updateValueRange(now time.Time, data GraphData, first, last int) {
+	low, high, found := dataExtent(data, first, last)
+	if graph.fitRequested {
+		graph.yLow, graph.yHigh = paddedRange(low, high, found, fitButtonHeadroom)
+		graph.YFrozen, graph.fitRequested = true, false
+		return
+	}
+	if graph.YFrozen && graph.yHigh > graph.yLow {
+		return
+	}
+
+	view := viewKey{follow: graph.Follow, span: data.SpanSeconds}
+	if !graph.Follow {
+		view.start, view.end = graph.viewStart, graph.viewEnd
+	}
+	refit := graph.refitNeeded || graph.yHigh <= graph.yLow || view != graph.lastView
+	graph.lastView = view
+	if found && (low < graph.yLow || high > graph.yHigh) {
+		refit = true
+	}
+
+	// Under-use counts only while it lasts without a break
+	if found && high-low < underusedShare*(graph.yHigh-graph.yLow) {
+		if graph.underusedFrom.IsZero() {
+			graph.underusedFrom = now
+		} else if now.Sub(graph.underusedFrom) >= underusedTime {
+			refit = true
+		}
+	} else {
+		graph.underusedFrom = time.Time{}
+	}
+
+	if refit {
+		graph.yLow, graph.yHigh = paddedRange(low, high, found, dynamicHeadroom)
+		graph.refitNeeded, graph.underusedFrom = false, time.Time{}
+	}
+}
+
+// paddedRange adds headroom (a fraction of the data span) on each side; a
+// flat signal gets a small fixed margin, no data gives 0 .. 1.
+func paddedRange(low, high float64, found bool, headroom float64) (float64, float64) {
+	if !found {
+		return 0, 1
+	}
+	padding := (high - low) * headroom
+	if padding < 1e-3 {
+		padding = math.Max(math.Abs(high)*1e-4, 0.5)
+	}
+	return low - padding, high + padding
+}
+
+// dataExtent is the lowest and highest visible value of the processed signal
+// and the kept raw samples (rejected ones are left out so a spike does not
+// flatten the trace); found is false when nothing is visible.
+func dataExtent(data GraphData, first, last int) (low, high float64, found bool) {
+	low, high = math.Inf(1), math.Inf(-1)
+	include := func(value float64) {
+		if !math.IsNaN(value) {
+			low, high = math.Min(low, value), math.Max(high, value)
+		}
+	}
+	for index := first; index < last; index++ {
+		if data.ShowProcessed && index < len(data.Processed) {
+			include(data.Processed[index])
+		}
+		if data.ShowRaw && index < len(data.Rejected) && !data.Rejected[index] {
+			include(data.Raw[index])
+		}
+	}
+	return low, high, !math.IsInf(low, 1)
+}
+
+// niceStep is a 1-2-5 step that gives about count intervals over span.
+func niceStep(span float64, count int) float64 {
+	raw := span / float64(max(count, 1))
+	magnitude := math.Pow(10, math.Floor(math.Log10(raw)))
+	for _, multiple := range []float64{1, 2, 5, 10} {
+		if raw <= multiple*magnitude {
+			return multiple * magnitude
+		}
+	}
+	return 10 * magnitude
+}
+
+// niceTimeStep picks a time grid step in seconds that reads well on a clock.
+func niceTimeStep(span float64, count int) float64 {
+	raw := span / float64(max(count, 1))
+	for _, step := range []float64{0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600,
+		7200, 14400} {
+		if raw <= step {
+			return step
+		}
+	}
+	return niceStep(span, count)
+}
+
+// drawGrid draws the grid lines and the axis labels.
+func (graph *Graph) drawGrid(gtx layout.Context, theme *material.Theme, area plotArea) {
+	valueStep := niceStep(area.valueHigh-area.valueLow, max(area.rect.Dy()/gtx.Dp(46), 2))
+	decimals := max(0, int(-math.Floor(math.Log10(valueStep))))
+	for value := math.Ceil(area.valueLow/valueStep) * valueStep; value <= area.valueHigh; value += valueStep {
+		row := area.y(value)
+		fillRect(gtx, f32.Pt(float32(area.rect.Min.X), row), f32.Pt(float32(area.rect.Max.X), row+1), colourGrid)
+		drawText(gtx, theme, formatFemtoamps(value, decimals), float32(area.rect.Min.X-gtx.Dp(8)), row, 1, 0.5,
+			colourAxisText, 12)
+	}
+	drawText(gtx, theme, "fA", float32(area.rect.Min.X+gtx.Dp(4)), float32(area.rect.Min.Y)-float32(gtx.Dp(1)), 0, 1,
+		colourAxisText, 11)
+
+	timeStep := niceTimeStep(area.timeEnd-area.timeStart, max(area.rect.Dx()/gtx.Dp(90), 2))
+	for seconds := math.Ceil(area.timeStart/timeStep) * timeStep; seconds <= area.timeEnd; seconds += timeStep {
+		column := area.x(seconds)
+		fillRect(gtx, f32.Pt(column, float32(area.rect.Min.Y)), f32.Pt(column+1, float32(area.rect.Max.Y)), colourGrid)
+		drawText(gtx, theme, formatClock(seconds, timeStep), column, float32(area.rect.Max.Y+gtx.Dp(6)), 0.5, 0,
+			colourAxisText, 12)
+	}
+}
+
+// strokeSeries draws a series as a line, broken at missing samples. With
+// more than two samples per pixel each pixel column is drawn as its min-max
+// range, so spikes stay visible at any zoom. Every segment is clipped to a
+// band just around the plot before it goes into the path: with a frozen y
+// axis a value can be millions of pixels off screen, and such coordinates
+// make the renderer run out of memory.
+func strokeSeries(gtx layout.Context, area plotArea, values []float64, first, last int, colour color.NRGBA,
+	widthDp float32) {
+	last = min(last, len(values))
+	if last-first < 1 {
+		return
+	}
+	var path clip.Path
+	path.Begin(gtx.Ops)
+	margin := float64(gtx.Dp(unit.Dp(widthDp)) + 2)
+	top, bottom := float64(area.rect.Min.Y)-margin, float64(area.rect.Max.Y)+margin
+
+	// penDown: the previous point continues the line; pathOpen: the path's
+	// pen is at lastEnd, so a segment starting there needs no MoveTo
+	penDown, pathOpen := false, false
+	var previousX, previousY float64
+	var lastEnd f32.Point
+	point := func(x float32, y float64) {
+		if !penDown {
+			previousX, previousY, penDown, pathOpen = float64(x), y, true, false
+			return
+		}
+		start, end, visible := clipSegmentToRows(previousX, previousY, float64(x), y, top, bottom)
+		previousX, previousY = float64(x), y
+		if !visible {
+			pathOpen = false
+			return
+		}
+		if !pathOpen || start != lastEnd {
+			path.MoveTo(start)
+		}
+		path.LineTo(end)
+		lastEnd, pathOpen = end, true
+	}
+	samplesPerPixel := float64(last-first) / float64(area.rect.Dx())
+	if samplesPerPixel <= 2 {
+		for index := first; index < last; index++ {
+			if math.IsNaN(values[index]) {
+				penDown = false
+				continue
+			}
+			point(area.x(float64(index)/samplesPerSecond), area.yPrecise(values[index]))
+		}
+	} else {
+		for column := area.rect.Min.X; column < area.rect.Max.X; column++ {
+			from := max(first, int(area.secondsAt(float32(column))*samplesPerSecond))
+			to := min(last, int(area.secondsAt(float32(column+1))*samplesPerSecond))
+			low, high, firstValue, lastValue := math.Inf(1), math.Inf(-1), math.NaN(), math.NaN()
+			for index := from; index < to; index++ {
+				value := values[index]
+				if math.IsNaN(value) {
+					continue
+				}
+				if math.IsNaN(firstValue) {
+					firstValue = value
+				}
+				lastValue = value
+				low, high = math.Min(low, value), math.Max(high, value)
+			}
+			if math.IsNaN(firstValue) {
+				if to > from {
+					penDown = false
+				}
+				continue
+			}
+			x := float32(column)
+			point(x, area.yPrecise(firstValue))
+			point(x, area.yPrecise(low))
+			point(x, area.yPrecise(high))
+			point(x, area.yPrecise(lastValue))
+		}
+	}
+	width := float32(gtx.Dp(unit.Dp(widthDp)))
+	paint.FillShape(gtx.Ops, colour, clip.Stroke{Path: path.End(), Width: width}.Op())
+}
+
+// clipSegmentToRows clips the segment (x0, y0)-(x1, y1) to the rows
+// top .. bottom; visible is false when no part of it lies there.
+func clipSegmentToRows(x0, y0, x1, y1, top, bottom float64) (start, end f32.Point, visible bool) {
+	if (y0 < top && y1 < top) || (y0 > bottom && y1 > bottom) {
+		return start, end, false
+	}
+	enter, exit := 0.0, 1.0
+	if dy := y1 - y0; dy != 0 {
+		atTop, atBottom := (top-y0)/dy, (bottom-y0)/dy
+		enter = math.Max(enter, math.Min(atTop, atBottom))
+		exit = math.Min(exit, math.Max(atTop, atBottom))
+	}
+	if enter > exit {
+		return start, end, false
+	}
+	start = f32.Pt(float32(x0+(x1-x0)*enter), float32(y0+(y1-y0)*enter))
+	end = f32.Pt(float32(x0+(x1-x0)*exit), float32(y0+(y1-y0)*exit))
+	return start, end, true
+}
+
+// drawRejected marks each rejected sample (at most one per pixel column) with
+// a small square at its raw value, held at the plot edge when off scale.
+func drawRejected(gtx layout.Context, area plotArea, data GraphData, first, last int) {
+	half := float32(gtx.Dp(2))
+	lastColumn := math.MinInt
+	for index := first; index < min(last, len(data.Rejected)); index++ {
+		if !data.Rejected[index] {
+			continue
+		}
+		x := area.x(float64(index) / samplesPerSecond)
+		y := area.y(data.Raw[index])
+		y = float32(math.Min(math.Max(float64(y), float64(area.rect.Min.Y)+float64(half)),
+			float64(area.rect.Max.Y)-float64(half)))
+		if int(x) == lastColumn {
+			continue
+		}
+		lastColumn = int(x)
+		fillRect(gtx, f32.Pt(x-half, y-half), f32.Pt(x+half, y+half), colourRejected)
+	}
+}
+
+// drawTimedBands shades each timed average under the traces; the running
+// one is shaded up to the newest sample.
+func drawTimedBands(gtx layout.Context, theme *material.Theme, area plotArea, data GraphData) {
+	top, bottom := float32(area.rect.Min.Y), float32(area.rect.Max.Y)
+	for _, result := range data.Timed {
+		left := area.x(float64(result.StartIndex) / samplesPerSecond)
+		right := area.x(float64(result.EndIndex) / samplesPerSecond)
+		fillRect(gtx, f32.Pt(left, top), f32.Pt(right, bottom), colourTimedBand)
+	}
+	if pending := data.Pending; pending != nil {
+		left := area.x(float64(pending.StartIndex) / samplesPerSecond)
+		right := area.x(float64(min(pending.EndIndex, len(data.Raw))) / samplesPerSecond)
+		fillRect(gtx, f32.Pt(left, top), f32.Pt(right, bottom), colourTimedBand)
+		drawText(gtx, theme, fmt.Sprintf("#%d", pending.Number), left+float32(gtx.Dp(4)), top+float32(gtx.Dp(4)), 0, 0,
+			colourTimedLine, 12)
+	}
+}
+
+// drawTimedMeans draws each timed average's processed mean as a line with a
+// label, over the traces.
+func drawTimedMeans(gtx layout.Context, theme *material.Theme, area plotArea, data GraphData) {
+	for _, result := range data.Timed {
+		if math.IsNaN(result.MeanProcessed) {
+			continue
+		}
+		left := area.x(float64(result.StartIndex) / samplesPerSecond)
+		right := area.x(float64(result.EndIndex) / samplesPerSecond)
+		if !area.rowVisible(area.yPrecise(result.MeanProcessed)) {
+			continue
+		}
+		row := area.y(result.MeanProcessed)
+		fillRect(gtx, f32.Pt(left, row-1), f32.Pt(right, row+1), colourTimedLine)
+		label := fmt.Sprintf("#%d  %s fA", result.Number, formatFemtoamps(result.MeanProcessed, 2))
+		drawText(gtx, theme, label, left+float32(gtx.Dp(8)), row-float32(gtx.Dp(8)), 0, 1, colourTimedLine, 12,
+			colourReadoutBack)
+	}
+}
+
+// drawReadout draws the cursor line and a box with time, raw and processed
+// values at the sample under the mouse.
+func (graph *Graph) drawReadout(gtx layout.Context, theme *material.Theme, area plotArea, data GraphData) {
+	fillRect(gtx, f32.Pt(graph.hoverX, float32(area.rect.Min.Y)), f32.Pt(graph.hoverX+1, float32(area.rect.Max.Y)),
+		colourCursor)
+	seconds := area.secondsAt(graph.hoverX)
+	index := int(math.Round(seconds * samplesPerSecond))
+	if index < 0 || index >= len(data.Raw) {
+		return
+	}
+	lines := []string{"t " + formatClock(seconds, 0.05)}
+	lines = append(lines, "raw "+formatValue(data.Raw[index]))
+	if index < len(data.Processed) {
+		lines = append(lines, "processed "+formatValue(data.Processed[index]))
+	}
+	if index < len(data.Rejected) && data.Rejected[index] {
+		lines = append(lines, "rejected")
+	}
+	text := strings.Join(lines, "\n")
+	x := graph.hoverX + float32(gtx.Dp(10))
+	alignX := float32(0)
+	if graph.hoverX > float32(area.rect.Max.X-gtx.Dp(180)) {
+		x, alignX = graph.hoverX-float32(gtx.Dp(10)), 1
+	}
+	drawText(gtx, theme, text, x, float32(area.rect.Min.Y+gtx.Dp(8)), alignX, 0, colourAxisText, 12,
+		colourReadoutBack)
+}
+
+// formatValue is a fA value with two decimals and a unit, or "missing".
+func formatValue(value float64) string {
+	if math.IsNaN(value) {
+		return "missing"
+	}
+	return formatFemtoamps(value, 2) + " fA"
+}
+
+// formatFemtoamps formats a value with the given decimals and a thin
+// thousands separator.
+func formatFemtoamps(value float64, decimals int) string {
+	text := fmt.Sprintf("%.*f", decimals, value)
+	sign := ""
+	if strings.HasPrefix(text, "-") {
+		sign, text = "-", text[1:]
+	}
+	whole, fraction, hasFraction := strings.Cut(text, ".")
+	var grouped strings.Builder
+	for position, digit := range whole {
+		if position > 0 && (len(whole)-position)%3 == 0 {
+			grouped.WriteRune(',')
+		}
+		grouped.WriteRune(digit)
+	}
+	if hasFraction {
+		return sign + grouped.String() + "." + fraction
+	}
+	return sign + grouped.String()
+}
+
+// formatClock formats elapsed seconds as m:ss or h:mm:ss, with tenths or
+// hundredths when the step is below a second.
+func formatClock(seconds, step float64) string {
+	sign := ""
+	if seconds < 0 {
+		sign, seconds = "-", -seconds
+	}
+	decimals := 0
+	if step < 1 {
+		decimals = 1
+	}
+	if step < 0.1 {
+		decimals = 2
+	}
+	whole := int(seconds)
+	hours, minutes := whole/3600, whole/60%60
+	secondsText := fmt.Sprintf("%.*f", decimals, seconds-float64(whole/60*60))
+	if wholeSeconds, _, _ := strings.Cut(secondsText, "."); len(wholeSeconds) < 2 {
+		secondsText = "0" + secondsText
+	}
+	if hours > 0 {
+		return fmt.Sprintf("%s%d:%02d:%s", sign, hours, minutes, secondsText)
+	}
+	return fmt.Sprintf("%s%d:%s", sign, minutes, secondsText)
+}
+
+// fillRect fills the rectangle between two corners.
+func fillRect(gtx layout.Context, from, to f32.Point, colour color.NRGBA) {
+	rect := image.Rect(int(math.Floor(float64(from.X))), int(math.Floor(float64(from.Y))),
+		int(math.Ceil(float64(to.X))), int(math.Ceil(float64(to.Y))))
+	paint.FillShape(gtx.Ops, colour, clip.Rect(rect).Op())
+}
+
+// strokeRectangle draws a one-pixel outline.
+func strokeRectangle(gtx layout.Context, rect image.Rectangle, colour color.NRGBA) {
+	paint.FillShape(gtx.Ops, colour, clip.Stroke{Path: clip.Rect(rect).Path(), Width: 1}.Op())
+}
+
+// drawText draws text with its anchor at (x, y): alignX / alignY 0 = left /
+// top, 0.5 = centre, 1 = right / bottom. An optional background colour
+// draws a box behind it.
+func drawText(gtx layout.Context, theme *material.Theme, text string, x, y, alignX, alignY float32,
+	colour color.NRGBA, size unit.Sp, background ...color.NRGBA) {
+	label := material.Label(theme, size, text)
+	label.Color = colour
+	measure := gtx
+	measure.Constraints = layout.Constraints{Max: image.Pt(4000, 4000)}
+	macro := op.Record(gtx.Ops)
+	dimensions := label.Layout(measure)
+	call := macro.Stop()
+	left := int(x - alignX*float32(dimensions.Size.X))
+	top := int(y - alignY*float32(dimensions.Size.Y))
+	if len(background) > 0 {
+		padding := gtx.Dp(5)
+		box := image.Rect(left-padding, top-padding, left+dimensions.Size.X+padding, top+dimensions.Size.Y+padding)
+		paint.FillShape(gtx.Ops, background[0], clip.UniformRRect(box, gtx.Dp(4)).Op(gtx.Ops))
+		strokeRectangle(gtx, box, colourBorder)
+	}
+	offset := op.Offset(image.Pt(left, top)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	offset.Pop()
+}
