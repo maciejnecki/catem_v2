@@ -1,0 +1,11 @@
+# Recorded data
+runs/
+
+# Build outputs
+catem_pico/build/
+catem_mac/catem
+catem_universal/catem_universal
+catem_universal/catem_universal.exe
+
+# macOS
+.DS_Store
