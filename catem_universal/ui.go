@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"gioui.org/f32"
+	"gioui.org/io/event"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -68,7 +70,21 @@ type controls struct {
 	heatmap                                     widget.Clickable
 	cvFlag                                      stepper
 	newFile                                     widget.Clickable
+	autoMode                                    widget.Enum
+	autoSettle, autoReads, autoBreak            stepper
+	testName                                    widget.Editor
+	dialogAuto                                  widget.Bool
+	dialogStart, dialogCancel                   widget.Clickable
+	dialogOpen, dialogNewFile, dialogFocus      bool
+	dialogScrim                                 int
+	simulate, simulateInsert                    widget.Clickable
 }
+
+// Timed-average modes (values of the mode radio buttons).
+const (
+	timedModeManual = "manual"
+	timedModeAuto   = "auto"
+)
 
 // newControls sets the widgets from the saved settings.
 func newControls(settings AppSettings) *controls {
@@ -83,17 +99,23 @@ func newControls(settings AppSettings) *controls {
 	widgets.showProcessed.Value = settings.ShowProcessed
 	widgets.showBaseline.Value = settings.ShowBaseline
 	widgets.showTimed.Value = settings.ShowTimed
+	widgets.autoMode.Value = timedModeManual
+	if settings.AutoMode {
+		widgets.autoMode.Value = timedModeAuto
+	}
+	widgets.testName = widget.Editor{SingleLine: true, Submit: true}
 	widgets.panelList.Axis = layout.Vertical
 	widgets.resultsList.Axis = layout.Vertical
 	widgets.mainList.Axis = layout.Vertical
 	return widgets
 }
 
-// layoutWindow draws the whole window: header, graph area and side panel.
+// layoutWindow draws the whole window: header, graph area and side panel,
+// with the test-name dialog on top while it is open.
 func (application *App) layoutWindow(gtx C) D {
 	application.handleKeys(gtx)
 	paint.FillShape(gtx.Ops, colourWindow, clip.Rect{Max: gtx.Constraints.Max}.Op())
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+	dimensions := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(application.layoutHeader),
 		layout.Flexed(1, func(gtx C) D {
 			return layout.Flex{}.Layout(gtx,
@@ -102,19 +124,35 @@ func (application *App) layoutWindow(gtx C) D {
 			)
 		}),
 	)
+	application.layoutNameDialog(gtx)
+	return dimensions
 }
 
-// handleKeys: Enter starts a timed average, or, while a note is being
-// edited, saves the note and leaves the field (the window-wide Enter
-// filter receives the key before the note editor does).
+// handleKeys: with the test-name dialog open, Enter confirms it and Escape
+// cancels it. Otherwise Enter starts a timed average (or an automatic
+// acquisition in auto mode), or, while a note is being edited, saves the
+// note and leaves the field (the window-wide Enter filter receives the key
+// before the editors do).
 func (application *App) handleKeys(gtx C) {
 	for {
-		received, ok := gtx.Event(key.Filter{Name: key.NameReturn}, key.Filter{Name: key.NameEnter})
+		received, ok := gtx.Event(key.Filter{Name: key.NameReturn}, key.Filter{Name: key.NameEnter},
+			key.Filter{Name: key.NameEscape})
 		if !ok {
 			break
 		}
 		keyEvent, isKey := received.(key.Event)
 		if !isKey || keyEvent.State != key.Press {
+			continue
+		}
+		if application.widgets.dialogOpen {
+			if keyEvent.Name == key.NameEscape {
+				application.widgets.dialogOpen = false
+			} else {
+				application.confirmNameDialog()
+			}
+			continue
+		}
+		if keyEvent.Name == key.NameEscape {
 			continue
 		}
 		if index, row, editing := application.focusedNote(gtx); editing {
@@ -175,10 +213,16 @@ func (application *App) text(txt string, colour color.NRGBA) layout.Widget {
 
 // smallButton is a compact button.
 func (application *App) smallButton(gtx C, button *widget.Clickable, txt string) D {
+	return application.smallButtonStyle(button, txt).Layout(gtx)
+}
+
+// smallButtonStyle is the compact button's style, for callers that also
+// set its colour.
+func (application *App) smallButtonStyle(button *widget.Clickable, txt string) material.ButtonStyle {
 	style := material.Button(application.theme, button, txt)
 	style.TextSize = unit.Sp(13)
 	style.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(9), Right: unit.Dp(9)}
-	return style.Layout(gtx)
+	return style
 }
 
 // stepperRow lays out "label   - value +" and returns -1 / +1 when a button
@@ -215,6 +259,10 @@ func (application *App) layoutHeader(gtx C) D {
 		connection = fmt.Sprintf("Pico on %s · %s", application.port, application.picoState)
 		connectionColour = colourGood
 	}
+	if application.simulating {
+		connection = "SIMULATION (no Pico) · " + application.picoState
+		connectionColour = colourWarning
+	}
 	details := fmt.Sprintf("Data folder %s", application.directory)
 	if session.RawName != "" {
 		details = fmt.Sprintf("%s · %s", application.directory, session.RawName)
@@ -226,6 +274,12 @@ func (application *App) layoutHeader(gtx C) D {
 	}
 	if application.widgets.startStop.Clicked(gtx) {
 		application.toggleSession()
+	}
+	if application.widgets.simulate.Clicked(gtx) {
+		application.toggleSimulation()
+	}
+	if application.widgets.simulateInsert.Clicked(gtx) && application.simulating {
+		application.pico.Send("insert")
 	}
 	return application.card(gtx, "", func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
@@ -245,14 +299,20 @@ func (application *App) layoutHeader(gtx C) D {
 				if message != "" {
 					lines = append(lines, layout.Rigid(application.text(message, colourWarning)))
 				}
+				if application.simulating {
+					lines = append(lines, layout.Rigid(application.text(
+						"Simulated signal; nothing is saved. Insert = a cuvette change.", colourWarning)))
+				}
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, lines...)
 			}),
+			layout.Rigid(application.layoutSimulationButtons),
 			layout.Rigid(func(gtx C) D {
 				caption := "Start acquisition"
 				if session.Active {
 					caption = "Stop acquisition"
 				}
 				button := material.Button(application.theme, &application.widgets.startStop, caption)
+				button.Background = colourGood
 				if session.Active {
 					button.Background = colourWarning
 				}
@@ -263,6 +323,30 @@ func (application *App) layoutHeader(gtx C) D {
 			}),
 		)
 	})
+}
+
+// layoutSimulationButtons: "Simulate" while no Pico is connected; while
+// simulating, "Simulate insert" and "End simulation".
+func (application *App) layoutSimulationButtons(gtx C) D {
+	widgets := application.widgets
+	if !application.simulating && application.connected {
+		return D{}
+	}
+	caption := "Simulate"
+	children := []layout.FlexChild{}
+	if application.simulating {
+		caption = "End simulation"
+		children = append(children, layout.Rigid(func(gtx C) D {
+			if !application.session.Active {
+				gtx = gtx.Disabled()
+			}
+			return material.Button(application.theme, &widgets.simulateInsert, "Simulate insert").Layout(gtx)
+		}), layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout))
+	}
+	children = append(children,
+		layout.Rigid(func(gtx C) D { return material.Button(application.theme, &widgets.simulate, caption).Layout(gtx) }),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout))
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 }
 
 // Main column sizes: how much of the table peeks out below the graph, the
@@ -441,11 +525,10 @@ func (application *App) layoutViewControls(gtx C) D {
 			if !application.graph.Follow {
 				caption = "Back to live"
 			}
-			button := material.Button(application.theme, &widgets.live, caption)
+			button := application.smallButtonStyle(&widgets.live, caption)
 			if application.graph.Follow {
 				button.Background = colourMuted
 			}
-			button.TextSize = unit.Sp(13)
 			return button.Layout(gtx)
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
@@ -458,8 +541,7 @@ func (application *App) layoutViewControls(gtx C) D {
 			if application.showDiagnostics {
 				caption = "Back to graph"
 			}
-			button := material.Button(application.theme, &widgets.diagnosticsToggle, caption)
-			button.TextSize = unit.Sp(13)
+			button := application.smallButtonStyle(&widgets.diagnosticsToggle, caption)
 			if application.showDiagnostics {
 				button.Background = colourGood
 			}
@@ -662,8 +744,7 @@ func (application *App) layoutResults(gtx C) D {
 	results := application.session.Timed
 	widgets := application.widgets
 	if widgets.newFile.Clicked(gtx) {
-		application.newRecordingFile()
-		results = application.session.Timed
+		application.openNameDialog(true)
 	}
 	if len(results) > widgets.resultsShown {
 		widgets.resultsList.ScrollTo(len(results) - 1)
@@ -860,7 +941,9 @@ func (application *App) layoutPanel(gtx C) D {
 		func(gtx C, index int) D { return sections[index](gtx) })
 }
 
-// layoutTimedControls: length, Measure / Cancel and progress.
+// layoutTimedControls: manual or auto mode, length, the automatic
+// acquisition settings in auto mode, Measure / Start auto / Cancel and
+// progress.
 func (application *App) layoutTimedControls(gtx C) D {
 	settings := &application.settings
 	widgets := application.widgets
@@ -869,10 +952,27 @@ func (application *App) layoutTimedControls(gtx C) D {
 		application.startTimed()
 	}
 	if widgets.timedCancel.Clicked(gtx) {
-		session.Pending = nil
+		application.cancelTimed()
+	}
+	if widgets.autoMode.Update(gtx) {
+		settings.AutoMode = widgets.autoMode.Value == timedModeAuto
+		application.settingsChanged()
+	}
+	running := session.Pending != nil || application.auto != nil
+	startCaption := "Measure (Enter)"
+	if settings.AutoMode {
+		startCaption = "Start auto (Enter)"
 	}
 	return application.card(gtx, "Timed average", func(gtx C) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(material.RadioButton(application.theme, &widgets.autoMode, timedModeManual,
+						"Manual").Layout),
+					layout.Rigid(material.RadioButton(application.theme, &widgets.autoMode, timedModeAuto,
+						"Automatic acquisition").Layout),
+				)
+			}),
 			layout.Rigid(func(gtx C) D {
 				direction, dimensions := application.stepperRow(gtx, &widgets.timedLength, "Length",
 					fmt.Sprintf("%g s", settings.TimedSeconds))
@@ -892,17 +992,23 @@ func (application *App) layoutTimedControls(gtx C) D {
 				return dimensions
 			}),
 			layout.Rigid(func(gtx C) D {
+				if !settings.AutoMode {
+					return D{}
+				}
+				return application.layoutAutoSettings(gtx)
+			}),
+			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx C) D {
-							if !session.Active || session.Pending != nil {
+							if !session.Active || running {
 								gtx = gtx.Disabled()
 							}
-							return material.Button(application.theme, &widgets.timedStart, "Measure (Enter)").Layout(gtx)
+							return material.Button(application.theme, &widgets.timedStart, startCaption).Layout(gtx)
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
 						layout.Rigid(func(gtx C) D {
-							if session.Pending == nil {
+							if !running {
 								return D{}
 							}
 							return application.smallButton(gtx, &widgets.timedCancel, "Cancel")
@@ -917,25 +1023,79 @@ func (application *App) layoutTimedControls(gtx C) D {
 	})
 }
 
-// timedStatus describes the running timed average, or where results go.
+// layoutAutoSettings: the automatic acquisition's settle time, number of
+// reads and break between reads (each read lasts the timed Length).
+func (application *App) layoutAutoSettings(gtx C) D {
+	settings := &application.settings
+	widgets := application.widgets
+	rows := []struct {
+		control *stepper
+		label   string
+		value   string
+		ladder  []float64
+		field   *float64
+	}{
+		{&widgets.autoSettle, "Settle after stable", fmt.Sprintf("%g s", settings.AutoSettleSeconds), ladderDelaySeconds,
+			&settings.AutoSettleSeconds},
+		{&widgets.autoBreak, "Break between reads", fmt.Sprintf("%g s", settings.AutoBreakSeconds), ladderDelaySeconds,
+			&settings.AutoBreakSeconds},
+	}
+	children := []layout.FlexChild{layout.Rigid(func(gtx C) D {
+		direction, dimensions := application.stepperRow(gtx, &widgets.autoReads, "Reads",
+			fmt.Sprintf("%d × %g s", settings.AutoReads, settings.TimedSeconds))
+		if direction != 0 {
+			settings.AutoReads = int(stepLadder(ladderReadCount, float64(settings.AutoReads), direction))
+			application.settingsChanged()
+		}
+		return dimensions
+	})}
+	for _, row := range rows {
+		children = append(children, layout.Rigid(func(gtx C) D {
+			direction, dimensions := application.stepperRow(gtx, row.control, row.label, row.value)
+			if direction != 0 {
+				*row.field = stepLadder(row.ladder, *row.field, direction)
+				application.settingsChanged()
+			}
+			return dimensions
+		}))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+}
+
+// timedStatus describes the running automatic acquisition and timed
+// average, or where results go.
 func (application *App) timedStatus() string {
 	session := &application.session
-	if pending := session.Pending; pending != nil {
-		received := len(session.Raw) - pending.StartIndex
-		total := pending.EndIndex - pending.StartIndex
-		if received < total {
-			return fmt.Sprintf("#%d measuring %.1f / %g s", pending.Number, float64(received)/samplesPerSecond,
-				pending.LengthSeconds)
+	if application.auto != nil {
+		status := application.auto.Status(session)
+		if session.Pending != nil {
+			status += " · " + application.pendingStatus()
 		}
-		waiting := pending.EndIndex - application.processor.ProvisionalFrom(application.settings.Processing)
-		return fmt.Sprintf("#%d settling: filters need %.1f s more data", pending.Number,
-			float64(waiting)/samplesPerSecond)
+		return status
+	}
+	if session.Pending != nil {
+		return application.pendingStatus()
 	}
 	if session.TimedName != "" {
 		return "Saved to " + session.TimedName
 	}
 	return "Saved to a timed_... file from the first result. Mean kept = raw after rejection; " +
 		"mean processed = after the whole chain."
+}
+
+// pendingStatus describes the running timed average's progress.
+func (application *App) pendingStatus() string {
+	session := &application.session
+	pending := session.Pending
+	received := len(session.Raw) - pending.StartIndex
+	total := pending.EndIndex - pending.StartIndex
+	if received < total {
+		return fmt.Sprintf("#%d measuring %.1f / %g s", pending.Number, float64(received)/samplesPerSecond,
+			pending.LengthSeconds)
+	}
+	waiting := pending.EndIndex - application.processor.ProvisionalFrom(application.settings.Processing)
+	return fmt.Sprintf("#%d settling: filters need %.1f s more data", pending.Number,
+		float64(waiting)/samplesPerSecond)
 }
 
 // layoutAlignment: centred or causal filters.
@@ -1241,4 +1401,106 @@ func (application *App) layoutStage(gtx C, index int) D {
 // settingsChanged marks the settings for saving after this frame.
 func (application *App) settingsChanged() {
 	application.dirty = true
+}
+
+// colourScrim dims the window behind the test-name dialog.
+var colourScrim = color.NRGBA{R: 20, G: 24, B: 32, A: 110}
+
+// layoutNameDialog draws the test-name dialog over the dimmed window while it
+// is open. The dim layer takes every pointer event, so nothing behind it
+// reacts. The dialog shows the file name the typed name gives; Start needs a
+// usable name. Ticking automatic acquisition runs the timed-average auto
+// settings as soon as the file is created, then stops the acquisition.
+func (application *App) layoutNameDialog(gtx C) {
+	widgets := application.widgets
+	settings := application.settings
+	if widgets.dialogStart.Clicked(gtx) {
+		application.confirmNameDialog()
+	}
+	if widgets.dialogCancel.Clicked(gtx) {
+		widgets.dialogOpen = false
+	}
+	if !widgets.dialogOpen {
+		return
+	}
+	if widgets.dialogFocus {
+		widgets.dialogFocus = false
+		gtx.Execute(key.FocusCmd{Tag: &widgets.testName})
+	}
+
+	// Dim layer that swallows pointer events
+	area := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &widgets.dialogScrim)
+	for {
+		_, ok := gtx.Event(pointer.Filter{
+			Target:  &widgets.dialogScrim,
+			Kinds:   pointer.Press | pointer.Drag | pointer.Release | pointer.Scroll,
+			ScrollX: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20},
+			ScrollY: pointer.ScrollRange{Min: -1 << 20, Max: 1 << 20},
+		})
+		if !ok {
+			break
+		}
+	}
+	paint.FillShape(gtx.Ops, colourScrim, clip.Rect{Max: gtx.Constraints.Max}.Op())
+	area.Pop()
+
+	// Texts: purpose, resulting file name and the automatic acquisition settings
+	testName := sanitiseTestName(widgets.testName.Text())
+	title := "Start acquisition"
+	if widgets.dialogNewFile {
+		title = "New recording file"
+	}
+	preview := "Type a test name: letters, digits, - _ . (other characters become _)."
+	if testName != "" {
+		stamp := time.Now().Format("20060102_150405") + "_" + testName
+		preview = fmt.Sprintf("Files: raw_%s.csv and timed_%s.csv", stamp, stamp)
+	}
+	autoLabel := fmt.Sprintf("Automatic acquisition: once stable, settle %g s, then %d × %g s reads, %g s apart; "+
+		"then stop and close the file", settings.AutoSettleSeconds, settings.AutoReads, settings.TimedSeconds,
+		settings.AutoBreakSeconds)
+
+	gtx.Constraints.Min = gtx.Constraints.Max
+	layout.Center.Layout(gtx, func(gtx C) D {
+		width := gtx.Dp(560)
+		gtx.Constraints = layout.Constraints{Min: image.Pt(width, 0), Max: image.Pt(width, gtx.Constraints.Max.Y)}
+		return application.card(gtx, title, func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(application.text("Test name", colourMuted)),
+				layout.Rigid(func(gtx C) D {
+					editor := material.Editor(application.theme, &widgets.testName, "e.g. 0.25nM_series1")
+					editor.HintColor = colourBorder
+					return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx C) D {
+						border := widget.Border{Color: colourBorder, Width: unit.Dp(1), CornerRadius: unit.Dp(4)}
+						return border.Layout(gtx, func(gtx C) D {
+							return layout.UniformInset(unit.Dp(6)).Layout(gtx, editor.Layout)
+						})
+					})
+				}),
+				layout.Rigid(application.text(preview, colourMuted)),
+				layout.Rigid(func(gtx C) D {
+					return layout.Inset{Top: unit.Dp(8)}.Layout(gtx,
+						material.CheckBox(application.theme, &widgets.dialogAuto, autoLabel).Layout)
+				}),
+				layout.Rigid(application.text("Auto settings are set in the Timed average panel.", colourMuted)),
+				layout.Rigid(func(gtx C) D {
+					return layout.Inset{Top: unit.Dp(10)}.Layout(gtx, func(gtx C) D {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
+							layout.Rigid(func(gtx C) D {
+								return material.Button(application.theme, &widgets.dialogCancel, "Cancel (Esc)").Layout(gtx)
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+							layout.Rigid(func(gtx C) D {
+								if testName == "" {
+									gtx = gtx.Disabled()
+								}
+								return material.Button(application.theme, &widgets.dialogStart, "Start (Enter)").Layout(gtx)
+							}),
+						)
+					})
+				}),
+			)
+		})
+	})
 }

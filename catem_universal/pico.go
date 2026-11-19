@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.bug.st/serial"
@@ -34,12 +35,20 @@ type PicoEvent struct {
 // Pico runs the serial link in the background: it finds the Pico, keeps
 // reconnecting, turns its lines into events and sends commands. The Pico
 // only acquires; it is used in its continuous mode ("cont"), which streams
-// every conversion as "@v,c,n,code".
+// every conversion as "@v,c,n,code". With simulation on, a simulated Pico
+// (simulation.go) takes the real one's place and real Picos are ignored.
 type Pico struct {
-	mutex    sync.Mutex
-	events   []PicoEvent
-	commands chan string
-	notify   func()
+	mutex      sync.Mutex
+	events     []PicoEvent
+	commands   chan string
+	notify     func()
+	simulation atomic.Bool
+}
+
+// SetSimulation turns the simulated Pico on or off; it takes over (or hands
+// back) within a second.
+func (pico *Pico) SetSimulation(on bool) {
+	pico.simulation.Store(on)
 }
 
 // NewPico starts the link; notify is called (from the link goroutine) after
@@ -75,9 +84,14 @@ func (pico *Pico) push(event PicoEvent) {
 	pico.notify()
 }
 
-// run is the connect / read / reconnect loop.
+// run is the connect / read / reconnect loop, or the simulated Pico while
+// simulation is on.
 func (pico *Pico) run() {
 	for {
+		if pico.simulation.Load() {
+			pico.simulate()
+			continue
+		}
 		port, name := pico.connect()
 		if port == nil {
 			time.Sleep(time.Second)

@@ -2,9 +2,10 @@
 // (apps/catem_pico). The Pico only acquires: in its continuous mode it streams
 // every raw conversion. All processing happens here: sample rejection, an
 // ordered chain of filters, and timed averages, drawn on a live graph. Every
-// conversion is saved to raw_<start>.csv and every timed average to
-// timed_<start>.csv in the data folder (default ~/Documents/catem_runs, or
-// the first command-line argument).
+// conversion is saved to raw_<start>_<test>.csv and every timed average to
+// timed_<start>_<test>.csv in the data folder (default
+// ~/Documents/catem_runs, or the first command-line argument); the test name
+// is asked for before each acquisition or new file.
 package main
 
 import (
@@ -33,16 +34,18 @@ type App struct {
 	dirty     bool
 	widgets   *controls
 
-	pico      *Pico
-	connected bool
-	port      string
-	picoState string
-	message   string
+	pico       *Pico
+	connected  bool
+	simulating bool
+	port       string
+	picoState  string
+	message    string
 
 	session   Session
 	processor Processor
 	graph     Graph
 	stability Stability
+	auto      *AutoRun
 
 	toolbarHeight   int
 	showDiagnostics bool
@@ -131,6 +134,49 @@ func (application *App) update() {
 		application.stability = assessStability(result.kept, result.processed,
 			secondsToSamples(application.settings.TimedSeconds), application.settings.StabilityK)
 	}
+	application.stepAuto()
+}
+
+// stepAuto advances a running automatic acquisition. One started from the
+// test-name dialog stops the acquisition after its last read.
+func (application *App) stepAuto() {
+	run := application.auto
+	if run == nil {
+		return
+	}
+	if !application.session.Active {
+		application.auto = nil
+		return
+	}
+	if !run.Step(&application.session, application.stability.Stable) {
+		return
+	}
+	application.auto = nil
+	application.message = fmt.Sprintf("Automatic acquisition done: %d reads.", run.Reads)
+	if run.StopWhenDone {
+		application.stopSession()
+	}
+}
+
+// startAuto begins an automatic acquisition with the timed-average settings
+// (the timed Length is each read's length) when acquiring and no timed
+// average or automatic acquisition is running. Its settings go into the
+// timed CSV header.
+func (application *App) startAuto(stopWhenDone bool) {
+	session := &application.session
+	if !session.Active || session.Pending != nil || application.auto != nil {
+		return
+	}
+	settings := application.settings
+	application.auto = &AutoRun{SettleSeconds: settings.AutoSettleSeconds, LengthSeconds: settings.TimedSeconds,
+		BreakSeconds: settings.AutoBreakSeconds, Reads: settings.AutoReads, StopWhenDone: stopWhenDone}
+	session.AddTimedComment(application.auto.HeaderComment(time.Now().Format("2006-01-02 15:04:05")))
+}
+
+// cancelTimed cancels the running timed average and any automatic acquisition.
+func (application *App) cancelTimed() {
+	application.session.Pending = nil
+	application.auto = nil
 }
 
 // handlePicoEvent reacts to one event from the link. On (re)connection the
@@ -143,6 +189,10 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 	case "connected":
 		application.connected, application.port = true, event.Port
 		application.message = ""
+		if event.Port != simulationPort && application.simulating {
+			application.simulating = false
+			application.pico.SetSimulation(false)
+		}
 	case "disconnected":
 		application.connected = false
 		application.picoState = "disconnected"
@@ -182,38 +232,61 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 	}
 }
 
-// toggleSession starts or stops an acquisition.
+// toggleSession stops an acquisition, or asks for the test name to start one.
 func (application *App) toggleSession() {
-	session := &application.session
-	if session.Active {
-		application.pico.Send("stop")
-		session.Stop()
-		application.picoState = "idle"
+	if application.session.Active {
+		application.stopSession()
 		return
 	}
 	if !application.connected {
 		application.message = "Connect the Pico first."
 		return
 	}
-	if err := session.Start(application.directory); err != nil {
+	application.openNameDialog(false)
+}
+
+// stopSession stops the Pico's stream, closes the files and ends any
+// automatic acquisition.
+func (application *App) stopSession() {
+	application.pico.Send("stop")
+	application.session.Stop()
+	application.picoState = "idle"
+	application.auto = nil
+}
+
+// startSession starts an acquisition whose files are named testName (none
+// are saved in simulation) and reports whether it started.
+func (application *App) startSession(testName string) bool {
+	if !application.connected {
+		application.message = "Connect the Pico first."
+		return false
+	}
+	directory := application.directory
+	if application.simulating {
+		directory = ""
+	}
+	if err := application.session.Start(directory, testName); err != nil {
 		application.message = err.Error()
-		return
+		return false
 	}
 	application.message = ""
 	application.processor = Processor{}
 	application.graph.Follow = true
 	application.pico.Send("cont")
+	return true
 }
 
 // newRecordingFile clears the table and the graph and starts new recording
-// files, while the Pico keeps streaming.
-func (application *App) newRecordingFile() {
+// files named testName, while the Pico keeps streaming; a running automatic
+// acquisition ends. It reports whether the new files started.
+func (application *App) newRecordingFile(testName string) bool {
 	if !application.session.Active {
-		return
+		return false
 	}
-	if err := application.session.Restart(); err != nil {
+	application.auto = nil
+	if err := application.session.Restart(testName); err != nil {
 		application.message = err.Error()
-		return
+		return false
 	}
 	application.message = ""
 	application.processor = Processor{}
@@ -222,14 +295,67 @@ func (application *App) newRecordingFile() {
 	widgets := application.widgets
 	widgets.resultsShown, widgets.resultRows = 0, nil
 	widgets.resultsList.Position = layout.Position{}
+	return true
 }
 
-// startTimed begins a timed average when acquiring and none is running.
+// openNameDialog asks for the test name before a new acquisition (newFile
+// false) or new recording files (newFile true).
+func (application *App) openNameDialog(newFile bool) {
+	widgets := application.widgets
+	widgets.dialogOpen, widgets.dialogNewFile, widgets.dialogFocus = true, newFile, true
+}
+
+// confirmNameDialog starts the acquisition or the new files under the typed
+// test name, then, if ticked, an automatic acquisition that stops the
+// acquisition when done. Nothing happens without a usable name.
+func (application *App) confirmNameDialog() {
+	widgets := application.widgets
+	testName := sanitiseTestName(widgets.testName.Text())
+	if !widgets.dialogOpen || testName == "" {
+		return
+	}
+	widgets.dialogOpen = false
+	started := false
+	if widgets.dialogNewFile {
+		started = application.newRecordingFile(testName)
+	} else {
+		started = application.startSession(testName)
+	}
+	if started && widgets.dialogAuto.Value {
+		application.startAuto(true)
+	}
+}
+
+// startTimed begins a timed average, or in auto mode an automatic
+// acquisition, when acquiring and neither is running.
 func (application *App) startTimed() {
+	if application.settings.AutoMode {
+		application.startAuto(false)
+		return
+	}
 	session := &application.session
-	if session.Active && session.Pending == nil {
+	if session.Active && session.Pending == nil && application.auto == nil {
 		session.StartTimed(application.settings.TimedSeconds)
 	}
+}
+
+// toggleSimulation turns the simulated Pico on, only while no Pico is
+// connected, or off, ending any simulated acquisition first.
+func (application *App) toggleSimulation() {
+	if application.simulating {
+		if application.session.Active {
+			application.stopSession()
+		}
+		application.simulating = false
+		application.pico.SetSimulation(false)
+		return
+	}
+	if application.connected {
+		return
+	}
+	application.simulating = true
+	application.message = ""
+	application.pico.SetSimulation(true)
 }
 
 // shutdown stops the Pico's stream and closes the files when the window closes.
