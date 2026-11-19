@@ -20,12 +20,19 @@ type AppSettings struct {
 	ShowProcessed bool               `json:"show_processed"`
 	ShowBaseline  bool               `json:"show_baseline"`
 	ShowTimed     bool               `json:"show_timed"`
+
+	AutoMode          bool    `json:"auto_mode"`
+	AutoSettleSeconds float64 `json:"auto_settle_s"`
+	AutoReads         int     `json:"auto_reads"`
+	AutoBreakSeconds  float64 `json:"auto_break_s"`
 }
 
 // defaultSettings: centred filters, rejection as in the terminal apps (10 x
 // noise sd from a 1 s local median, noise sd over 10 s), one 1 s moving
 // average, 20 s timed averages, stable when the drift over the timed length
-// is below 1 noise sd, heatmap off with a 5 % CV flag, 2 min view.
+// is below 1 noise sd, heatmap off with a 5 % CV flag, 2 min view; manual
+// timed averages, with automatic acquisition set to 3 reads, no settle time
+// and no break.
 func defaultSettings() AppSettings {
 	return AppSettings{
 		Processing: ProcessingSettings{
@@ -42,6 +49,7 @@ func defaultSettings() AppSettings {
 		ShowRejected:  true,
 		ShowProcessed: true,
 		ShowTimed:     true,
+		AutoReads:     3,
 	}
 }
 
@@ -91,6 +99,8 @@ var (
 	ladderStabilityK    = []float64{0.1, 0.2, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10}
 	ladderTimedSeconds  = []float64{1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200, 1800, 3600}
 	ladderSpanSeconds   = []float64{10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 0}
+	ladderDelaySeconds  = []float64{0, 1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600}
+	ladderReadCount     = []float64{1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50}
 )
 
 // stepLadder returns the ladder value after (direction +1) or before (-1)

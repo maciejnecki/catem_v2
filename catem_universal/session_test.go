@@ -13,7 +13,7 @@ import (
 func TestSessionRestart(test *testing.T) {
 	directory := test.TempDir()
 	var session Session
-	if err := session.Start(directory); err != nil {
+	if err := session.Start(directory, "first"); err != nil {
 		test.Fatal(err)
 	}
 	session.SetTemp(21.5)
@@ -22,7 +22,7 @@ func TestSessionRestart(test *testing.T) {
 	}
 	session.Timed = append(session.Timed, TimedResult{Number: 1})
 	firstName := session.RawName
-	if err := session.Restart(); err != nil {
+	if err := session.Restart("second"); err != nil {
 		test.Fatal(err)
 	}
 	for sample := uint64(50); sample < 60; sample++ {
@@ -42,7 +42,11 @@ func TestSessionRestart(test *testing.T) {
 		test.Fatal(err)
 	}
 	text := string(content)
-	for _, want := range []string{"# continues," + firstName, "# temp_C,21.50", "\n0,0.00,2000,", "\n9,0.45,2000,"} {
+	if !strings.HasSuffix(firstName, "_first.csv") || !strings.HasSuffix(session.RawName, "_second.csv") {
+		test.Fatalf("raw names %q and %q lack the test names", firstName, session.RawName)
+	}
+	for _, want := range []string{"# test,second", "# continues," + firstName, "# temp_C,21.50", "\n0,0.00,2000,",
+		"\n9,0.45,2000,"} {
 		if !strings.Contains(text, want) {
 			test.Fatalf("new raw file lacks %q:\n%s", want, text)
 		}
@@ -58,7 +62,7 @@ func TestSessionRestart(test *testing.T) {
 func TestSessionNoteRewritesTimedFile(test *testing.T) {
 	directory := test.TempDir()
 	var session Session
-	if err := session.Start(directory); err != nil {
+	if err := session.Start(directory, "notes"); err != nil {
 		test.Fatal(err)
 	}
 	for number := 1; number <= 2; number++ {
@@ -87,5 +91,52 @@ func TestSessionNoteRewritesTimedFile(test *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(directory, session.TimedName+".tmp")); err == nil {
 		test.Fatal("temporary file left behind")
+	}
+}
+
+// Test names keep letters, digits, '-', '_' and '.'; anything else becomes
+// '_', the ends are trimmed and the length is capped.
+func TestSanitiseTestName(test *testing.T) {
+	cases := map[string]string{
+		"0.25 nM - series 1":    "0.25_nM_-_series_1",
+		"  DI/water:2 ":         "DI_water_2",
+		"???":                   "",
+		"_.blank._":             "blank",
+		strings.Repeat("a", 80): strings.Repeat("a", testNameLength),
+	}
+	for typed, want := range cases {
+		if got := sanitiseTestName(typed); got != want {
+			test.Fatalf("sanitiseTestName(%q) = %q, want %q", typed, got, want)
+		}
+	}
+}
+
+// A comment added after the timed file exists is rewritten into its header,
+// above the column names, with the test name; the rows stay.
+func TestSessionTimedCommentInHeader(test *testing.T) {
+	directory := test.TempDir()
+	var session Session
+	if err := session.Start(directory, "header"); err != nil {
+		test.Fatal(err)
+	}
+	result := TimedResult{Number: 1, StartClock: "2026-11-19 12:00:00", LengthSeconds: 10, MeanKept: 100}
+	session.Timed = append(session.Timed, result)
+	session.saveTimed(result)
+	session.AddTimedComment("# auto_run,2026-11-19 12:00:10,settle_s,5,reads,3,length_s,10,break_s,0,stop_when_done,true")
+	session.Stop()
+
+	if !strings.HasSuffix(session.TimedName, "_header.csv") {
+		test.Fatalf("timed name %q lacks the test name", session.TimedName)
+	}
+	content, err := os.ReadFile(filepath.Join(directory, session.TimedName))
+	if err != nil {
+		test.Fatal(err)
+	}
+	text := string(content)
+	comment := strings.Index(text, "# auto_run,")
+	columns := strings.Index(text, "number,start,")
+	if !strings.Contains(text, "# test,header\n") || comment < 0 || comment > columns ||
+		!strings.Contains(text, "\n1,2026-11-19 12:00:00,") || session.FileError != "" {
+		test.Fatalf("timed file:\n%s\nerror %q", text, session.FileError)
 	}
 }
