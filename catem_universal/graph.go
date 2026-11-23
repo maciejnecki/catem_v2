@@ -53,6 +53,7 @@ type GraphData struct {
 	ShowProcessed   bool
 	ShowBaseline    bool
 	ShowTimed       bool
+	ShowMinMax      bool
 }
 
 // Graph is the zoomable, pannable time plot. While Follow is set it shows the
@@ -178,8 +179,7 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	area.timeStart, area.timeEnd = graph.viewStart, graph.viewEnd
 
 	// Visible samples and the y range for them
-	first := max(0, int(math.Floor(area.timeStart*samplesPerSecond)))
-	last := min(len(data.Raw), int(math.Ceil(area.timeEnd*samplesPerSecond))+1)
+	first, last := graph.VisibleRange(len(data.Raw))
 	graph.updateValueRange(gtx.Now, data, first, last)
 	area.valueLow, area.valueHigh = graph.yLow, graph.yHigh
 
@@ -208,6 +208,12 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	if data.ShowRejected {
 		drawRejected(gtx, area, data, first, last)
 	}
+	if data.ShowMinMax && data.ShowRaw {
+		drawMinMax(gtx, theme, area, data.Kept, first, last, colourRaw, 0)
+	}
+	if data.ShowMinMax && data.ShowProcessed {
+		drawMinMax(gtx, theme, area, data.Processed, first, last, colourProcessed, 1)
+	}
 	if data.ShowTimed {
 		drawTimedMeans(gtx, theme, area, data)
 	}
@@ -218,6 +224,14 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 		graph.drawReadout(gtx, theme, area, data)
 	}
 	return layout.Dimensions{Size: size}
+}
+
+// VisibleRange is the sample range [first, last) the view shows out of
+// sampleCount samples, as of the graph's latest layout.
+func (graph *Graph) VisibleRange(sampleCount int) (first, last int) {
+	first = max(0, int(math.Floor(graph.viewStart*samplesPerSecond)))
+	last = min(sampleCount, int(math.Ceil(graph.viewEnd*samplesPerSecond))+1)
+	return first, last
 }
 
 // updateTimeRange sets the view for follow mode: the newest span seconds, or
@@ -393,6 +407,53 @@ func dataExtent(data GraphData, first, last int) (low, high float64, found bool)
 		}
 	}
 	return low, high, !math.IsInf(low, 1)
+}
+
+// seriesExtent is the lowest and highest non-NaN value in [first, last) of
+// values (the range is cut to the series' length); found is false when there
+// is none.
+func seriesExtent(values []float64, first, last int) (low, high float64, found bool) {
+	low, high = math.Inf(1), math.Inf(-1)
+	for index := max(first, 0); index < min(last, len(values)); index++ {
+		if !math.IsNaN(values[index]) {
+			low, high = math.Min(low, values[index]), math.Max(high, values[index])
+		}
+	}
+	return low, high, !math.IsInf(low, 1)
+}
+
+// drawMinMax draws the visible minimum and maximum of a series as dashed
+// lines in its colour, each labelled outside the band (max above its line,
+// min below), at the left edge (alignX 0) or the right edge (alignX 1) so
+// two series' labels do not cover each other.
+func drawMinMax(gtx layout.Context, theme *material.Theme, area plotArea, values []float64, first, last int,
+	colour color.NRGBA, alignX float32) {
+	low, high, found := seriesExtent(values, first, last)
+	if !found {
+		return
+	}
+	colour.A = 255
+	dash, gap := float32(gtx.Dp(6)), float32(gtx.Dp(4))
+	margin := float32(gtx.Dp(6))
+	labelX := float32(area.rect.Min.X) + margin + alignX*(float32(area.rect.Dx())-2*margin)
+	for _, line := range []struct {
+		name   string
+		value  float64
+		alignY float32
+		offset unit.Dp
+	}{{"max", high, 1, -2}, {"min", low, 0, 2}} {
+		if !area.rowVisible(area.yPrecise(line.value)) {
+			continue
+		}
+		row := area.y(line.value)
+
+		// Dashes across the plot
+		for x := float32(area.rect.Min.X); x < float32(area.rect.Max.X); x += dash + gap {
+			fillRect(gtx, f32.Pt(x, row), f32.Pt(min(x+dash, float32(area.rect.Max.X)), row+1), colour)
+		}
+		label := line.name + " " + formatFemtoamps(line.value, 1)
+		drawText(gtx, theme, label, labelX, row+float32(gtx.Dp(line.offset)), alignX, line.alignY, colour, 11)
+	}
 }
 
 // niceStep is a 1-2-5 step that gives about count intervals over span.

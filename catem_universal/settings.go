@@ -20,6 +20,7 @@ type AppSettings struct {
 	ShowProcessed bool               `json:"show_processed"`
 	ShowBaseline  bool               `json:"show_baseline"`
 	ShowTimed     bool               `json:"show_timed"`
+	ShowMinMax    bool               `json:"show_min_max"`
 
 	AutoMode          bool    `json:"auto_mode"`
 	AutoSettleSeconds float64 `json:"auto_settle_s"`
@@ -49,6 +50,7 @@ func defaultSettings() AppSettings {
 		ShowRejected:  true,
 		ShowProcessed: true,
 		ShowTimed:     true,
+		ShowMinMax:    true,
 		AutoReads:     3,
 	}
 }
