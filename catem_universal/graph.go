@@ -89,14 +89,16 @@ type viewKey struct {
 	start, end float64
 }
 
-// Dynamic y axis: headroom added on each side when fitting (fraction of the
-// data span), and the share of the height below which the data counts as
-// using too little of it, for how long, before the range is tightened.
+// Dynamic y axis: a fit makes the data fill dynamicFillShare of the height
+// (dynamicHeadroom is the matching headroom on each side, as a fraction of
+// the data span); data using less than underusedShare of the height for
+// underusedTime is fitted again.
 const (
-	dynamicHeadroom   = 0.25
+	dynamicFillShare  = 0.70
+	dynamicHeadroom   = (1 - dynamicFillShare) / 2 / dynamicFillShare
 	fitButtonHeadroom = 0.08
-	underusedShare    = 0.25
-	underusedTime     = 10 * time.Second
+	underusedShare    = 0.5
+	underusedTime     = 2 * time.Second
 )
 
 // FreezeY holds the y range now on screen.
