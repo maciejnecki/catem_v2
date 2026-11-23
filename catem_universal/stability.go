@@ -26,18 +26,32 @@ func (stability Stability) DriftInNoise() float64 {
 
 // assessStability judges the last windowSamples samples: stable when the
 // fitted drift across the window is below k x the noise sd. The noise sd is
-// 1.4826 x the median |difference| of consecutive kept samples / sqrt(2),
-// which a slow drift or a single spike hardly changes.
+// the robustNoise of the kept samples, which a slow drift or a single spike
+// hardly changes.
 func assessStability(kept, processed []float64, windowSamples int, k float64) Stability {
 	start := len(processed) - windowSamples
 	if start < 0 || windowSamples < 3 || len(kept) < len(processed) {
 		return Stability{}
 	}
+	slope, count := lineSlope(processed, start, len(processed))
+	if float64(count) < float64(windowSamples)/2 || math.IsNaN(slope) {
+		return Stability{}
+	}
+	noise, differences := robustNoise(kept, start, len(processed))
+	if differences < windowSamples/2 {
+		return Stability{}
+	}
+	drift := math.Abs(slope) * float64(windowSamples-1)
+	return Stability{Known: true, Stable: drift < k*noise, Drift: drift, Noise: noise}
+}
 
-	// Least-squares slope of the processed signal against sample index
-	var count, sumX, sumY, sumXX, sumXY float64
-	for index := start; index < len(processed); index++ {
-		value := processed[index]
+// lineSlope is the least-squares slope per sample of the non-NaN values in
+// [start, end) against their index, with how many values it used; NaN when
+// fewer than two distinct indices have values.
+func lineSlope(values []float64, start, end int) (slope float64, count int) {
+	var sumX, sumY, sumXX, sumXY float64
+	for index := start; index < end; index++ {
+		value := values[index]
 		if math.IsNaN(value) {
 			continue
 		}
@@ -45,25 +59,23 @@ func assessStability(kept, processed []float64, windowSamples int, k float64) St
 		count++
 		sumX, sumY, sumXX, sumXY = sumX+x, sumY+value, sumXX+x*x, sumXY+x*value
 	}
-	denominator := count*sumXX - sumX*sumX
-	if count < float64(windowSamples)/2 || denominator <= 0 {
-		return Stability{}
+	denominator := float64(count)*sumXX - sumX*sumX
+	if denominator <= 0 {
+		return math.NaN(), count
 	}
-	slope := (count*sumXY - sumX*sumY) / denominator
+	return (float64(count)*sumXY - sumX*sumY) / denominator, count
+}
 
-	// Robust single-sample noise from consecutive differences of kept samples
-	differences := make([]float64, 0, windowSamples)
-	for index := start + 1; index < len(processed); index++ {
-		if !math.IsNaN(kept[index]) && !math.IsNaN(kept[index-1]) {
-			differences = append(differences, math.Abs(kept[index]-kept[index-1]))
+// robustNoise is the sd of one sample estimated from consecutive differences
+// of the non-NaN values in [start, end): 1.4826 x the median |difference| /
+// sqrt(2), with how many differences it used; NaN when there are none.
+func robustNoise(values []float64, start, end int) (noise float64, count int) {
+	differences := make([]float64, 0, max(0, end-start))
+	for index := start + 1; index < end; index++ {
+		if !math.IsNaN(values[index]) && !math.IsNaN(values[index-1]) {
+			differences = append(differences, math.Abs(values[index]-values[index-1]))
 		}
 	}
-	if len(differences) < windowSamples/2 {
-		return Stability{}
-	}
 	sort.Float64s(differences)
-	noise := 1.4826 * medianOfSorted(differences) / math.Sqrt2
-
-	drift := math.Abs(slope) * float64(windowSamples-1)
-	return Stability{Known: true, Stable: drift < k*noise, Drift: drift, Noise: noise}
+	return 1.4826 * medianOfSorted(differences) / math.Sqrt2, len(differences)
 }

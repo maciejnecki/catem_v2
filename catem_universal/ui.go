@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gioui.org/f32"
+	"gioui.org/font"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
@@ -15,6 +16,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -62,10 +64,11 @@ type controls struct {
 	baselineWindow, noiseWindow, noiseK, levelK stepper
 	alignment, rejectionMode                    widget.Enum
 	showRaw, showRejected, showProcessed        widget.Bool
-	showBaseline, showTimed                     widget.Bool
+	showBaseline, showTimed, showMinMax         widget.Bool
 	stageRows                                   []*stageRow
 	addStage                                    map[StageKind]*widget.Clickable
 	panelList, resultsList, mainList            widget.List
+	toolbarList                                 layout.List
 	resultsShown                                int
 	resultRows                                  []*resultRow
 	heatmap                                     widget.Clickable
@@ -100,6 +103,7 @@ func newControls(settings AppSettings) *controls {
 	widgets.showProcessed.Value = settings.ShowProcessed
 	widgets.showBaseline.Value = settings.ShowBaseline
 	widgets.showTimed.Value = settings.ShowTimed
+	widgets.showMinMax.Value = settings.ShowMinMax
 	widgets.autoMode.Value = timedModeManual
 	if settings.AutoMode {
 		widgets.autoMode.Value = timedModeAuto
@@ -108,6 +112,7 @@ func newControls(settings AppSettings) *controls {
 	widgets.panelList.Axis = layout.Vertical
 	widgets.resultsList.Axis = layout.Vertical
 	widgets.mainList.Axis = layout.Vertical
+	widgets.toolbarList.Alignment = layout.Middle
 	return widgets
 }
 
@@ -384,9 +389,9 @@ const (
 	tableChrome       = unit.Dp(110)
 )
 
-// layoutMain is the left side as a scrolling page: toolbar, then the graph
-// filling the window except for the top of the table peeking out, then the
-// table, tall enough for 20 rows. The page scrolls first; the table only
+// layoutMain is the left side as a scrolling page: toolbar and reading
+// panel, then the graph filling the window except for the top of the table
+// peeking out, then the table, tall enough for 20 rows. The page scrolls first; the table only
 // scrolls itself once it holds more rows than it shows. The mouse wheel over
 // the graph still zooms time, so the page scrolls with the wheel over the
 // toolbar or table, or with its scrollbar.
@@ -395,7 +400,10 @@ func (application *App) layoutMain(gtx C) D {
 	width := viewport.X - gtx.Dp(14)
 	sections := []layout.Widget{
 		func(gtx C) D {
-			dimensions := application.layoutToolbar(gtx)
+			dimensions := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(application.layoutToolbar),
+				layout.Rigid(application.layoutReading),
+			)
 			application.toolbarHeight = dimensions.Size.Y
 			return dimensions
 		},
@@ -439,6 +447,7 @@ func (application *App) graphData() GraphData {
 		ShowProcessed:   settings.ShowProcessed,
 		ShowBaseline:    settings.ShowBaseline,
 		ShowTimed:       settings.ShowTimed,
+		ShowMinMax:      settings.ShowMinMax,
 	}
 }
 
@@ -452,14 +461,19 @@ func latestValue(values []float64) float64 {
 	return math.NaN()
 }
 
-// layoutToolbar: latest values; view span, live and the y axis mode; the
-// trace toggles.
+// layoutToolbar: one compact row of the graph settings: view span, live and
+// diagnostics; the y axis mode with Fit; the trace toggles. On a narrow
+// window the row scrolls sideways rather than being cut off.
 func (application *App) layoutToolbar(gtx C) D {
 	settings := &application.settings
 	widgets := application.widgets
 	graph := &application.graph
 	if widgets.live.Clicked(gtx) {
 		graph.Follow = true
+	}
+	if widgets.diagnosticsToggle.Clicked(gtx) {
+		application.showDiagnostics = !application.showDiagnostics
+		application.diagnosticsTime = time.Time{}
 	}
 
 	// Y axis: the radio buttons follow the graph, which Shift+wheel / Shift+drag also freeze
@@ -483,85 +497,42 @@ func (application *App) layoutToolbar(gtx C) D {
 	}{
 		{&widgets.showRaw, &settings.ShowRaw}, {&widgets.showRejected, &settings.ShowRejected},
 		{&widgets.showProcessed, &settings.ShowProcessed}, {&widgets.showBaseline, &settings.ShowBaseline},
-		{&widgets.showTimed, &settings.ShowTimed},
+		{&widgets.showTimed, &settings.ShowTimed}, {&widgets.showMinMax, &settings.ShowMinMax},
 	} {
 		if toggle.widget.Update(gtx) {
 			*toggle.value = toggle.widget.Value
 			application.settingsChanged()
 		}
 	}
-	return application.card(gtx, "", func(gtx C) D {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(application.layoutStabilityEye),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
-			layout.Rigid(func(gtx C) D {
-				processed := latestValue(application.processor.result.processed)
-				raw := latestValue(application.session.Raw)
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx C) D {
-						label := material.H5(application.theme, formatValue(processed))
-						label.Color = colourProcessed
-						return label.Layout(gtx)
-					}),
-					layout.Rigid(application.text("processed · raw "+formatValue(raw), colourMuted)),
-					layout.Rigid(application.text(application.stabilityText(), application.stabilityColour())),
-				)
-			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(24)}.Layout),
-			layout.Flexed(1, func(gtx C) D {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(application.layoutViewControls),
-					layout.Rigid(func(gtx C) D {
-						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-							layout.Rigid(material.CheckBox(application.theme, &widgets.showRaw, "Raw").Layout),
-							layout.Rigid(material.CheckBox(application.theme, &widgets.showRejected, "Rejected").Layout),
-							layout.Rigid(material.CheckBox(application.theme, &widgets.showProcessed, "Processed").Layout),
-							layout.Rigid(material.CheckBox(application.theme, &widgets.showBaseline, "Baseline").Layout),
-							layout.Rigid(material.CheckBox(application.theme, &widgets.showTimed, "Timed").Layout),
-							layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
-							layout.Rigid(application.text("Shift + wheel / drag: adjust Y", colourMuted)),
-						)
-					}),
-				)
-			}),
-		)
-	})
-}
 
-// layoutViewControls: view span, live, and the y axis mode with Fit.
-func (application *App) layoutViewControls(gtx C) D {
-	settings := &application.settings
-	widgets := application.widgets
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-		layout.Rigid(func(gtx C) D {
+	// The row's items, left to right
+	gap := layout.Spacer{Width: unit.Dp(6)}.Layout
+	items := []layout.Widget{
+		func(gtx C) D {
 			gtx.Constraints.Max.X = gtx.Dp(210)
 			direction, dimensions := application.stepperRow(gtx, &widgets.span, "View", formatSpan(settings.SpanSeconds))
 			if direction != 0 {
 				settings.SpanSeconds = stepLadder(ladderSpanSeconds, settings.SpanSeconds, direction)
-				application.graph.Follow = true
+				graph.Follow = true
 				application.settingsChanged()
 			}
 			return dimensions
-		}),
-		layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-		layout.Rigid(func(gtx C) D {
+		},
+		gap,
+		func(gtx C) D {
 			caption := "Live"
-			if !application.graph.Follow {
+			if !graph.Follow {
 				caption = "Back to live"
 			}
 			button := application.smallButtonStyle(&widgets.live, caption)
-			if application.graph.Follow {
+			if graph.Follow {
 				button.Background = colourMuted
 			}
 			return button.Layout(gtx)
-		}),
-		layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-		layout.Rigid(func(gtx C) D {
-			if widgets.diagnosticsToggle.Clicked(gtx) {
-				application.showDiagnostics = !application.showDiagnostics
-				application.diagnosticsTime = time.Time{}
-			}
-			caption := "Diagnostics"
+		},
+		gap,
+		func(gtx C) D {
+			caption := "Diag"
 			if application.showDiagnostics {
 				caption = "Back to graph"
 			}
@@ -570,14 +541,181 @@ func (application *App) layoutViewControls(gtx C) D {
 				button.Background = colourGood
 			}
 			return button.Layout(gtx)
+		},
+		application.divider,
+		application.text("Y", colourMuted),
+		material.RadioButton(application.theme, &widgets.yMode, "dynamic", "Dyn").Layout,
+		material.RadioButton(application.theme, &widgets.yMode, "frozen", "Frz").Layout,
+		gap,
+		func(gtx C) D { return application.smallButton(gtx, &widgets.fitY, "Fit") },
+		application.divider,
+		material.CheckBox(application.theme, &widgets.showRaw, "Raw").Layout,
+		material.CheckBox(application.theme, &widgets.showRejected, "Rej").Layout,
+		material.CheckBox(application.theme, &widgets.showProcessed, "Proc").Layout,
+		material.CheckBox(application.theme, &widgets.showBaseline, "Base").Layout,
+		material.CheckBox(application.theme, &widgets.showTimed, "Timed").Layout,
+	}
+	return application.card(gtx, "", func(gtx C) D {
+		return widgets.toolbarList.Layout(gtx, len(items), func(gtx C, index int) D { return items[index](gtx) })
+	})
+}
+
+// divider is a thin vertical line between groups of controls.
+func (application *App) divider(gtx C) D {
+	return layout.Inset{Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx C) D {
+		size := image.Pt(gtx.Dp(1), gtx.Dp(22))
+		paint.FillShape(gtx.Ops, colourBorder, clip.Rect{Max: size}.Op())
+		return D{Size: size}
+	})
+}
+
+// layoutReading: the stability eye, the newest processed and raw values and
+// the stability on the left; the statistics of the visible graph window on
+// the right.
+func (application *App) layoutReading(gtx C) D {
+	return application.card(gtx, "", func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(application.layoutStabilityEye),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+			layout.Rigid(func(gtx C) D {
+				gtx.Constraints.Min.X = gtx.Dp(280)
+				processed := latestValue(application.processor.result.processed)
+				raw := latestValue(application.session.Raw)
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx C) D {
+						label := material.H5(application.theme, formatValue(processed))
+						label.Color, label.Font.Typeface = colourProcessed, monospaceTypeface
+						return label.Layout(gtx)
+					}),
+					layout.Rigid(application.cellText("processed · raw "+formatValue(raw), colourMuted, text.Start,
+						monospaceTypeface)),
+					layout.Rigid(application.text(application.stabilityText(), application.stabilityColour())),
+				)
+			}),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
+			layout.Flexed(1, application.layoutViewStats),
+		)
+	})
+}
+
+// monospaceTypeface is the bundled Go Mono font: every digit has the same
+// width, so changing numbers do not shift.
+const monospaceTypeface = "Go Mono"
+
+// Statistics grid columns: titles and relative widths.
+var (
+	viewStatsTitles  = []string{"", "mean", "± sd", "SEM", "CV", "min", "max", "p-p", "noise sd", "drift / min"}
+	viewStatsWeights = []float32{1.0, 1.1, 0.7, 0.7, 0.8, 1.0, 1.0, 0.7, 0.8, 0.9}
+)
+
+// layoutViewStats: a grid of the statistics of the kept raw samples and the
+// processed signal in the visible graph window (numbers in monospace, 0
+// where unknown; noise is only estimated for raw), then one line with the
+// window's length and sample counts, the min/max lines toggle and a hint.
+// Values are in fA.
+func (application *App) layoutViewStats(gtx C) D {
+	session := &application.session
+	result := application.processor.result
+	first, last := application.graph.VisibleRange(len(session.Raw))
+	stats := viewStatistics(session.Raw, result.kept, result.processed, result.rejected, first, last)
+
+	// One series as grid cells
+	cells := func(name string, series SeriesStats, noise string) []string {
+		return []string{name, statText(series.Mean, 2), statText(series.Sd, 2), statText(series.Sem, 3),
+			percentText(series.Cv), statText(series.Min, 1), statText(series.Max, 1),
+			statText(series.Max-series.Min, 2), noise, driftText(series.DriftPerMinute)}
+	}
+	minMaxToggle := material.CheckBox(application.theme, &application.widgets.showMinMax, "Min/max lines")
+	minMaxToggle.Size, minMaxToggle.TextSize = unit.Dp(18), unit.Sp(13)
+	minMaxToggle.Color = colourMuted
+	rawColour := colourRaw
+	rawColour.A = 255
+	counts := fmt.Sprintf("%.2f s · %d samples · %d rejected", float64(stats.Samples)/samplesPerSecond,
+		stats.Samples, stats.Rejected)
+	if stats.Rejected > 0 {
+		counts += fmt.Sprintf(" (%.1f %%)", stats.RejectedPercent())
+	}
+	counts += fmt.Sprintf(" · %d missing · fA", stats.Missing)
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D { return application.gridRow(gtx, viewStatsTitles, colourMuted, colourMuted, "") }),
+		layout.Rigid(func(gtx C) D {
+			return application.gridRow(gtx, cells("Raw", stats.Raw, statText(stats.Raw.Noise, 2)), rawColour,
+				color.NRGBA{A: 255}, monospaceTypeface)
 		}),
-		layout.Rigid(layout.Spacer{Width: unit.Dp(20)}.Layout),
-		layout.Rigid(application.text("Y axis", colourMuted)),
-		layout.Rigid(material.RadioButton(application.theme, &widgets.yMode, "dynamic", "Dynamic").Layout),
-		layout.Rigid(material.RadioButton(application.theme, &widgets.yMode, "frozen", "Freeze").Layout),
-		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-		layout.Rigid(func(gtx C) D { return application.smallButton(gtx, &widgets.fitY, "Fit") }),
+		layout.Rigid(func(gtx C) D {
+			return application.gridRow(gtx, cells("Processed", stats.Processed, ""), colourProcessed,
+				color.NRGBA{A: 255}, monospaceTypeface)
+		}),
+		layout.Rigid(func(gtx C) D {
+			return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, application.cellText(counts, colourMuted, text.Start, "")),
+					layout.Rigid(minMaxToggle.Layout),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
+					layout.Rigid(application.cellText("Shift + wheel / drag: Y", colourMuted, text.End, "")),
+				)
+			})
+		}),
 	)
+}
+
+// gridRow lays out one row of the statistics grid: the name cell on the
+// left in nameColour, the value cells right-aligned in valueColour and
+// valueTypeface ("" = the normal font).
+func (application *App) gridRow(gtx C, cells []string, nameColour, valueColour color.NRGBA,
+	valueTypeface font.Typeface) D {
+	children := make([]layout.FlexChild, len(cells))
+	for column, cell := range cells {
+		colour, alignment, typeface := valueColour, text.End, valueTypeface
+		if column == 0 {
+			colour, alignment, typeface = nameColour, text.Start, ""
+		}
+		children[column] = layout.Flexed(viewStatsWeights[column], func(gtx C) D {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, application.cellText(cell, colour, alignment, typeface))
+		})
+	}
+	return layout.Flex{}.Layout(gtx, children...)
+}
+
+// cellText is one line of small text in typeface ("" = the normal font)
+// that never wraps (a too-long text ends in "…"), aligned within its
+// minimum width.
+func (application *App) cellText(txt string, colour color.NRGBA, alignment text.Alignment,
+	typeface font.Typeface) layout.Widget {
+	return func(gtx C) D {
+		label := material.Body2(application.theme, txt)
+		label.Color, label.Alignment, label.MaxLines = colour, alignment, 1
+		if typeface != "" {
+			label.Font.Typeface = typeface
+		}
+		return label.Layout(gtx)
+	}
+}
+
+// statText formats a statistic in fA with the given decimals, 0 when
+// unknown, so the cell keeps its shape.
+func statText(value float64, decimals int) string {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		value = 0
+	}
+	return formatFemtoamps(value, decimals)
+}
+
+// percentText formats a percentage, 0 when unknown.
+func percentText(value float64) string {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		value = 0
+	}
+	return fmt.Sprintf("%.3f %%", value)
+}
+
+// driftText formats a drift with its sign, 0 when unknown.
+func driftText(value float64) string {
+	if value > 0 {
+		return "+" + statText(value, 2)
+	}
+	return statText(value, 2)
 }
 
 // stabilityText describes the stability of the newest timed-length stretch.
