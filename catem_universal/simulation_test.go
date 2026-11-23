@@ -74,7 +74,7 @@ func TestSessionWithoutFiles(test *testing.T) {
 	session.saveTimed(result)
 	session.SetNote(0, "note")
 	session.AddTimedComment("# auto_run,x")
-	if err := session.Restart("sim2"); err != nil {
+	if err := session.Restart("", "sim2"); err != nil {
 		test.Fatal(err)
 	}
 	session.AddSample(10, 1000)
