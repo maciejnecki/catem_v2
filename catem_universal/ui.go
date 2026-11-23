@@ -1198,7 +1198,7 @@ func (application *App) layoutAutoSettings(gtx C) D {
 		ladder  []float64
 		field   *float64
 	}{
-		{&widgets.autoSettle, "Settle after stable", fmt.Sprintf("%g s", settings.AutoSettleSeconds), ladderDelaySeconds,
+		{&widgets.autoSettle, "Stable for", fmt.Sprintf("%g s", settings.AutoSettleSeconds), ladderDelaySeconds,
 			&settings.AutoSettleSeconds},
 		{&widgets.autoBreak, "Break between reads", fmt.Sprintf("%g s", settings.AutoBreakSeconds), ladderDelaySeconds,
 			&settings.AutoBreakSeconds},
@@ -1619,7 +1619,7 @@ func (application *App) layoutNameDialog(gtx C) {
 		stamp := time.Now().Format("20060102_150405") + "_" + testName
 		preview = fmt.Sprintf("Files: raw_%s.csv and timed_%s.csv", stamp, stamp)
 	}
-	autoLabel := fmt.Sprintf("Automatic acquisition: once stable, settle %g s, then %d × %g s reads, %g s apart; "+
+	autoLabel := fmt.Sprintf("Automatic acquisition: once stable for %g s, then %d × %g s reads, %g s apart; "+
 		"then stop and close the file", settings.AutoSettleSeconds, settings.AutoReads, settings.TimedSeconds,
 		settings.AutoBreakSeconds)
 

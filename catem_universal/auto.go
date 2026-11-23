@@ -2,8 +2,9 @@ package main
 
 import "fmt"
 
-// AutoRun is one automatic acquisition: wait for the first stable reading,
-// then SettleSeconds, then Reads timed averages of LengthSeconds with
+// AutoRun is one automatic acquisition: wait for the reading to stay stable
+// for SettleSeconds (a moment of instability restarts the wait), then take
+// Reads timed averages of LengthSeconds with
 // BreakSeconds from the end of one read to the start of the next. Timing
 // counts samples, like the timed averages themselves. StopWhenDone (a run
 // started from the test-name dialog) ends the acquisition after the last
@@ -27,7 +28,12 @@ type AutoRun struct {
 // last result is saved.
 func (run *AutoRun) Step(session *Session, stable bool) bool {
 
-	// The settle time starts at the first stable reading
+	// Before the first read, losing stability restarts the wait for it
+	if !stable && !run.reading && run.Completed == 0 {
+		run.stableSeen = false
+	}
+
+	// The settle time starts at a stable reading
 	if !run.stableSeen {
 		if !stable {
 			return false

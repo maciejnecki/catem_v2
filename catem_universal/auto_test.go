@@ -69,3 +69,31 @@ func TestAutoRunSequence(test *testing.T) {
 		}
 	}
 }
+
+// A moment of stability during the settle time is not enough: losing
+// stability restarts the settle time, so the first read starts SettleSeconds
+// after the reading became stable for good.
+func TestAutoRunSettleRestartsWhenUnstable(test *testing.T) {
+	bench := autoBench{settings: defaultSettings().Processing}
+	if err := bench.session.Start(test.TempDir(), "auto"); err != nil {
+		test.Fatal(err)
+	}
+	run := &AutoRun{SettleSeconds: 3, LengthSeconds: 5, Reads: 1}
+	bench.feed(test, run, 100, false)
+
+	// One stable sample, then 2 s unstable: no read may start
+	bench.feed(test, run, 1, true)
+	bench.feed(test, run, secondsToSamples(2), false)
+	bench.feed(test, run, secondsToSamples(4), false)
+	if bench.session.Pending != nil || len(bench.session.Timed) != 0 {
+		test.Fatal("a read started after a single stable sample")
+	}
+
+	// Stable for good: the read starts the settle time after that
+	stableAt := len(bench.session.Raw) + 1
+	finished := bench.feed(test, run, 1000, true)
+	bench.session.Stop()
+	if !finished || len(bench.session.Timed) != 1 || bench.session.Timed[0].StartIndex != stableAt+secondsToSamples(3) {
+		test.Fatalf("finished %v, results %+v, stable at %d", finished, bench.session.Timed, stableAt)
+	}
+}
