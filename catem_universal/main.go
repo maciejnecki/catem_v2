@@ -5,7 +5,7 @@
 // conversion is saved to raw_<start>_<test>.csv and every timed average to
 // timed_<start>_<test>.csv in the data folder (default
 // ~/Documents/catem_runs, or the first command-line argument); the test name
-// is asked for before each acquisition or new file. Live View streams and
+// is asked for before each acquisition. Live View streams and
 // processes the same way but saves nothing.
 package main
 
@@ -245,7 +245,7 @@ func (application *App) toggleSession() {
 		application.message = "Connect the Pico first."
 		return
 	}
-	application.openNameDialog(false)
+	application.openNameDialog()
 }
 
 // stopSession stops the Pico's stream, closes the files and ends any
@@ -309,12 +309,12 @@ func (application *App) startSession(testName string, live bool) bool {
 	return true
 }
 
-// newRecordingFile clears the table and the graph and starts new recording
-// files named testName, while the Pico keeps streaming; a running automatic
-// acquisition ends, and a Live View becomes a recording. It reports whether
-// the new files started.
-func (application *App) newRecordingFile(testName string) bool {
-	if !application.session.Active {
+// recordFromLiveView turns a running Live View into a recording with files
+// named testName, while the Pico keeps streaming: the table and the graph
+// start again and a running automatic acquisition ends. It reports whether
+// the recording started.
+func (application *App) recordFromLiveView(testName string) bool {
+	if !application.liveViewing() {
 		return false
 	}
 	application.auto = nil
@@ -333,17 +333,16 @@ func (application *App) newRecordingFile(testName string) bool {
 	return true
 }
 
-// openNameDialog asks for the test name before a new acquisition (newFile
-// false) or new recording files (newFile true).
-func (application *App) openNameDialog(newFile bool) {
+// openNameDialog asks for the test name before a new acquisition.
+func (application *App) openNameDialog() {
 	widgets := application.widgets
-	widgets.dialogOpen, widgets.dialogNewFile, widgets.dialogFocus = true, newFile, true
+	widgets.dialogOpen, widgets.dialogFocus = true, true
 }
 
-// confirmNameDialog starts the acquisition or the new files (also when
-// switching from Live View to recording) under the typed test name, then, if
-// ticked, an automatic acquisition that stops the acquisition when done.
-// Nothing happens without a usable name.
+// confirmNameDialog starts the acquisition (from Live View, a switch to
+// recording) under the typed test name, then, if ticked, an automatic
+// acquisition that stops the acquisition when done. Nothing happens without
+// a usable name.
 func (application *App) confirmNameDialog() {
 	widgets := application.widgets
 	testName := sanitiseTestName(widgets.testName.Text())
@@ -352,8 +351,8 @@ func (application *App) confirmNameDialog() {
 	}
 	widgets.dialogOpen = false
 	started := false
-	if widgets.dialogNewFile || application.liveViewing() {
-		started = application.newRecordingFile(testName)
+	if application.liveViewing() {
+		started = application.recordFromLiveView(testName)
 	} else {
 		started = application.startSession(testName, false)
 	}

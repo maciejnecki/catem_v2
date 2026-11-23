@@ -73,13 +73,12 @@ type controls struct {
 	resultRows                                  []*resultRow
 	heatmap                                     widget.Clickable
 	cvFlag                                      stepper
-	newFile                                     widget.Clickable
 	autoMode                                    widget.Enum
 	autoSettle, autoReads, autoBreak            stepper
 	testName                                    widget.Editor
 	dialogAuto                                  widget.Bool
 	dialogStart, dialogCancel                   widget.Clickable
-	dialogOpen, dialogNewFile, dialogFocus      bool
+	dialogOpen, dialogFocus                     bool
 	dialogScrim                                 int
 	simulate, simulateInsert                    widget.Clickable
 }
@@ -901,14 +900,10 @@ const noteSaveDelay = time.Second
 // list starts at the top; each new result scrolls the list to it at the
 // bottom, and between results the list scrolls freely. Every number cell is
 // selectable text (copy with Cmd+C / Ctrl+C); the last column is an editable
-// note. "Clear & new file" starts new recording files while acquiring (not
-// in Live View, which has no files).
+// note.
 func (application *App) layoutResults(gtx C) D {
 	results := application.session.Timed
 	widgets := application.widgets
-	if widgets.newFile.Clicked(gtx) {
-		application.openNameDialog(true)
-	}
 	if len(results) > widgets.resultsShown {
 		widgets.resultsList.ScrollTo(len(results) - 1)
 	}
@@ -975,13 +970,6 @@ func (application *App) layoutResults(gtx C) D {
 						}),
 						layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
 						layout.Rigid(application.layoutHeatmapControls),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
-						layout.Rigid(func(gtx C) D {
-							if !application.session.Active || application.liveViewing() {
-								gtx = gtx.Disabled()
-							}
-							return application.smallButton(gtx, &widgets.newFile, "Clear & new file")
-						}),
 					)
 				})
 			}),
@@ -1611,9 +1599,6 @@ func (application *App) layoutNameDialog(gtx C) {
 	// Texts: purpose, resulting file name and the automatic acquisition settings
 	testName := sanitiseTestName(widgets.testName.Text())
 	title := "Start acquisition"
-	if widgets.dialogNewFile {
-		title = "New recording file"
-	}
 	preview := "Type a test name: letters, digits, - _ . (other characters become _)."
 	if testName != "" {
 		stamp := time.Now().Format("20060102_150405") + "_" + testName
