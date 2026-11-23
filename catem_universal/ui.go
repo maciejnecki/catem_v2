@@ -53,6 +53,7 @@ var stageKindsInOrder = []StageKind{StageMean, StageMedian, StageExponential, St
 // controls holds every widget of the window.
 type controls struct {
 	startStop, live, timedStart, timedCancel    widget.Clickable
+	liveView                                    widget.Clickable
 	stabilityK                                  stepper
 	diagnosticsToggle                           widget.Clickable
 	fitY                                        widget.Clickable
@@ -275,6 +276,10 @@ func (application *App) layoutHeader(gtx C) D {
 	if application.widgets.startStop.Clicked(gtx) {
 		application.toggleSession()
 	}
+	if application.widgets.liveView.Clicked(gtx) {
+		application.toggleLiveView()
+	}
+	recording := application.recording()
 	if application.widgets.simulate.Clicked(gtx) {
 		application.toggleSimulation()
 	}
@@ -303,26 +308,45 @@ func (application *App) layoutHeader(gtx C) D {
 					lines = append(lines, layout.Rigid(application.text(
 						"Simulated signal; nothing is saved. Insert = a cuvette change.", colourWarning)))
 				}
+				if application.liveViewing() {
+					lines = append(lines, layout.Rigid(application.text(
+						"LIVE VIEW: nothing is saved. Start acquisition to record from here.", colourWarning)))
+				}
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, lines...)
 			}),
 			layout.Rigid(application.layoutSimulationButtons),
+			layout.Rigid(application.layoutLiveViewButton),
 			layout.Rigid(func(gtx C) D {
 				caption := "Start acquisition"
-				if session.Active {
+				if recording {
 					caption = "Stop acquisition"
 				}
 				button := material.Button(application.theme, &application.widgets.startStop, caption)
 				button.Background = colourGood
-				if session.Active {
+				if recording {
 					button.Background = colourWarning
 				}
-				if !session.Active && !application.connected {
+				if !recording && !application.connected {
 					gtx = gtx.Disabled()
 				}
 				return button.Layout(gtx)
 			}),
 		)
 	})
+}
+
+// layoutLiveViewButton: "Live View" when nothing is running, "Stop live
+// view" while it runs; disabled while recording or with no Pico.
+func (application *App) layoutLiveViewButton(gtx C) D {
+	caption := "Live View"
+	if application.liveViewing() {
+		caption = "Stop live view"
+	}
+	if application.recording() || (!application.session.Active && !application.connected) {
+		gtx = gtx.Disabled()
+	}
+	button := material.Button(application.theme, &application.widgets.liveView, caption)
+	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
 }
 
 // layoutSimulationButtons: "Simulate" while no Pico is connected; while
@@ -739,7 +763,8 @@ const noteSaveDelay = time.Second
 // list starts at the top; each new result scrolls the list to it at the
 // bottom, and between results the list scrolls freely. Every number cell is
 // selectable text (copy with Cmd+C / Ctrl+C); the last column is an editable
-// note. "Clear & new file" starts new recording files while acquiring.
+// note. "Clear & new file" starts new recording files while acquiring (not
+// in Live View, which has no files).
 func (application *App) layoutResults(gtx C) D {
 	results := application.session.Timed
 	widgets := application.widgets
@@ -814,7 +839,7 @@ func (application *App) layoutResults(gtx C) D {
 						layout.Rigid(application.layoutHeatmapControls),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
 						layout.Rigid(func(gtx C) D {
-							if !application.session.Active {
+							if !application.session.Active || application.liveViewing() {
 								gtx = gtx.Disabled()
 							}
 							return application.smallButton(gtx, &widgets.newFile, "Clear & new file")

@@ -22,7 +22,7 @@ func TestSessionRestart(test *testing.T) {
 	}
 	session.Timed = append(session.Timed, TimedResult{Number: 1})
 	firstName := session.RawName
-	if err := session.Restart("second"); err != nil {
+	if err := session.Restart(directory, "second"); err != nil {
 		test.Fatal(err)
 	}
 	for sample := uint64(50); sample < 60; sample++ {
@@ -138,5 +138,32 @@ func TestSessionTimedCommentInHeader(test *testing.T) {
 	if !strings.Contains(text, "# test,header\n") || comment < 0 || comment > columns ||
 		!strings.Contains(text, "\n1,2026-11-19 12:00:00,") || session.FileError != "" {
 		test.Fatalf("timed file:\n%s\nerror %q", text, session.FileError)
+	}
+}
+
+// Restart from a session without files (Live View) into a directory starts
+// recording there, without a "continues" line.
+func TestSessionRestartFromLiveView(test *testing.T) {
+	directory := test.TempDir()
+	var session Session
+	if err := session.Start("", ""); err != nil {
+		test.Fatal(err)
+	}
+	for sample := uint64(0); sample < 20; sample++ {
+		session.AddSample(sample, 1000)
+	}
+	if err := session.Restart(directory, "recorded"); err != nil {
+		test.Fatal(err)
+	}
+	session.AddSample(20, 1000)
+	session.Stop()
+	content, err := os.ReadFile(filepath.Join(directory, session.RawName))
+	if err != nil {
+		test.Fatal(err)
+	}
+	text := string(content)
+	if !strings.Contains(text, "# test,recorded\n") || strings.Contains(text, "# continues") ||
+		len(session.Raw) != 1 || session.FileError != "" {
+		test.Fatalf("raw file:\n%s\nsamples %d error %q", text, len(session.Raw), session.FileError)
 	}
 }

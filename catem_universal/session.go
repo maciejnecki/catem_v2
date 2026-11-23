@@ -132,18 +132,19 @@ func (session *Session) Start(directory, testName string) error {
 	return nil
 }
 
-// Restart closes the session's files and starts new ones while the Pico keeps
-// streaming: the samples, the timed averages and the time axis start again
-// at 0. The board temperature (measured when streaming started) is carried
-// over, and the new raw file, named testName, names the file it continues.
-func (session *Session) Restart(testName string) error {
-	previousName, temp, directory := session.RawName, session.TempC, session.directory
+// Restart closes the session's files and starts new ones in directory (none
+// when empty) while the Pico keeps streaming: the samples, the timed averages
+// and the time axis start again at 0. The board temperature (measured when
+// streaming started) is carried over, and the new raw file, named testName,
+// names the file it continues, if there was one.
+func (session *Session) Restart(directory, testName string) error {
+	previousName, temp := session.RawName, session.TempC
 	session.Stop()
 	if err := session.Start(directory, testName); err != nil {
 		return err
 	}
 	session.rebase = true
-	if session.rawWriter != nil {
+	if session.rawWriter != nil && previousName != "" {
 		fmt.Fprintf(session.rawWriter, "# continues,%s\n", previousName)
 	}
 	if !math.IsNaN(temp) {
