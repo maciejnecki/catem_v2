@@ -35,6 +35,7 @@ var (
 	colourProvisional = color.NRGBA{R: 120, G: 130, B: 145, A: 22}
 	colourCursor      = color.NRGBA{R: 60, G: 66, B: 80, A: 140}
 	colourReadoutBack = color.NRGBA{R: 255, G: 255, B: 255, A: 235}
+	colourFlag        = color.NRGBA{R: 130, G: 60, B: 170, A: 255}
 )
 
 // GraphData is what the graph draws; every series is indexed by session sample.
@@ -46,6 +47,7 @@ type GraphData struct {
 	Rejected        []bool
 	Timed           []TimedResult
 	Pending         *TimedResult
+	Flags           []UserFlag
 	ProvisionalFrom int
 	SpanSeconds     float64
 	ShowRaw         bool
@@ -219,6 +221,7 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	if data.ShowTimed {
 		drawTimedMeans(gtx, theme, area, data)
 	}
+	drawFlags(gtx, theme, area, data.Flags)
 	plotClip.Pop()
 
 	strokeRectangle(gtx, area.rect, colourBorder)
@@ -661,6 +664,20 @@ func drawTimedMeans(gtx layout.Context, theme *material.Theme, area plotArea, da
 		label := fmt.Sprintf("#%d  %s fA", result.Number, formatFemtoamps(result.MeanProcessed, 2))
 		drawText(gtx, theme, label, left+float32(gtx.Dp(8)), row-float32(gtx.Dp(8)), 0, 1, colourTimedLine, 12,
 			colourReadoutBack)
+	}
+}
+
+// drawFlags draws each user flag as a vertical line with its text near the
+// top of the plot, over the traces.
+func drawFlags(gtx layout.Context, theme *material.Theme, area plotArea, flags []UserFlag) {
+	top, bottom := float32(area.rect.Min.Y), float32(area.rect.Max.Y)
+	for _, flag := range flags {
+		x := area.x(float64(flag.Index) / samplesPerSecond)
+		fillRect(gtx, f32.Pt(x-1, top), f32.Pt(x+1, bottom), colourFlag)
+		if flag.Text != "" {
+			drawText(gtx, theme, flag.Text, x+float32(gtx.Dp(8)), top+float32(gtx.Dp(28)), 0, 0, colourFlag, 12,
+				colourReadoutBack)
+		}
 	}
 }
 

@@ -167,3 +167,45 @@ func TestSessionRestartFromLiveView(test *testing.T) {
 		test.Fatalf("raw file:\n%s\nsamples %d error %q", text, len(session.Raw), session.FileError)
 	}
 }
+
+// A flag goes into the flag column of the first sample after it (text
+// quoted, flags before that sample joined) and into the session's flags;
+// other samples have an empty flag field.
+func TestSessionFlags(test *testing.T) {
+	directory := test.TempDir()
+	var session Session
+	if err := session.Start(directory, "flags"); err != nil {
+		test.Fatal(err)
+	}
+	session.AddSample(0, 1000)
+	session.AddFlag(`50Hz "burst"`)
+	session.AddFlag("second")
+	session.AddSample(1, 1000)
+	session.AddSample(2, 1000)
+	session.AddFlag("")
+	session.AddSample(3, 1000)
+	session.Stop()
+
+	if len(session.Flags) != 2 || session.Flags[0] != (UserFlag{Index: 1, Text: `50Hz "burst"; second`}) ||
+		session.Flags[1] != (UserFlag{Index: 3, Text: ""}) {
+		test.Fatalf("flags %+v", session.Flags)
+	}
+	content, err := os.ReadFile(filepath.Join(directory, session.RawName))
+	if err != nil {
+		test.Fatal(err)
+	}
+	text := string(content)
+	for _, want := range []string{"\nn,t_s,code,fA,flag\n", "\n0,0.00,1000,35.7389,\n",
+		"\n1,0.05,1000,35.7389,\"50Hz \"\"burst\"\"; second\"\n", "\n2,0.10,1000,35.7389,\n",
+		"\n3,0.15,1000,35.7389,\"\"\n"} {
+		if !strings.Contains(text, want) {
+			test.Fatalf("raw file lacks %q:\n%s", want, text)
+		}
+	}
+
+	// No flags outside an acquisition
+	session.AddFlag("after stop")
+	if session.pendingFlags != nil {
+		test.Fatal("a flag was kept after Stop")
+	}
+}

@@ -32,9 +32,17 @@ type TimedResult struct {
 	Note          string
 }
 
+// UserFlag is an event the user marked: its text and the session sample that
+// carries it.
+type UserFlag struct {
+	Index int
+	Text  string
+}
+
 // Session is one acquisition from Start to Stop: every conversion in fA,
-// indexed from the session start (NaN = missing), its raw CSV and the timed
-// averages with their CSV. TestName is part of both file names.
+// indexed from the session start (NaN = missing), its raw CSV, the user
+// flags and the timed averages with their CSV. TestName is part of both file
+// names.
 type Session struct {
 	Active    bool
 	StartTime time.Time
@@ -49,8 +57,10 @@ type Session struct {
 	FileError string
 	Timed     []TimedResult
 	Pending   *TimedResult
+	Flags     []UserFlag
 
 	directory      string
+	pendingFlags   []string
 	indexOffset    int64
 	rebase         bool
 	lastSampleWall time.Time
@@ -127,7 +137,7 @@ func (session *Session) Start(directory, testName string) error {
 	session.rawFile, session.RawName = file, name
 	session.rawWriter = bufio.NewWriter(file)
 	fmt.Fprintf(session.rawWriter, "# CATEM universal raw stream\n# start,%s\n# test,%s\n# fa_per_code,%.9f\n"+
-		"n,t_s,code,fA\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
+		"n,t_s,code,fA,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
 	session.Active = true
 	return nil
 }
@@ -208,12 +218,31 @@ func (session *Session) AddSample(sample uint64, code int64) {
 	}
 	femtoamps := float64(code) * femtoampsPerCode
 	session.Raw = append(session.Raw, femtoamps)
+
+	// The first sample after one or more flags carries their text
+	flagField := ""
+	if session.pendingFlags != nil {
+		flagText := strings.Join(session.pendingFlags, "; ")
+		session.Flags = append(session.Flags, UserFlag{Index: int(index), Text: flagText})
+		session.pendingFlags = nil
+		flagField = csvText(flagText)
+	}
 	if session.rawWriter != nil {
-		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f\n", index, float64(index)/samplesPerSecond, code, femtoamps)
+		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f,%s\n", index, float64(index)/samplesPerSecond, code, femtoamps,
+			flagField)
 		if now.Sub(session.lastFlush) >= time.Second {
 			session.writeFailure(session.rawWriter.Flush())
 			session.lastFlush = now
 		}
+	}
+}
+
+// AddFlag marks a user event while acquiring. The next sample carries text
+// in the raw file's flag column and on the graph; flags added before that
+// sample share it, joined with "; ".
+func (session *Session) AddFlag(text string) {
+	if session.Active {
+		session.pendingFlags = append(session.pendingFlags, text)
 	}
 }
 
