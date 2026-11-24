@@ -374,6 +374,13 @@ func (application *App) startTimed() {
 	}
 }
 
+// placeFlag marks an event with the User Flag text while recording.
+func (application *App) placeFlag() {
+	if application.recording() {
+		application.session.AddFlag(strings.TrimSpace(application.widgets.flagText.Text()))
+	}
+}
+
 // toggleSimulation turns the simulated Pico on, only while no Pico is
 // connected, or off, ending any simulated acquisition first.
 func (application *App) toggleSimulation() {

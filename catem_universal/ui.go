@@ -81,6 +81,8 @@ type controls struct {
 	dialogOpen, dialogFocus                     bool
 	dialogScrim                                 int
 	simulate, simulateInsert                    widget.Clickable
+	flagText                                    widget.Editor
+	flagButton                                  widget.Clickable
 }
 
 // Timed-average modes (values of the mode radio buttons).
@@ -108,6 +110,7 @@ func newControls(settings AppSettings) *controls {
 		widgets.autoMode.Value = timedModeAuto
 	}
 	widgets.testName = widget.Editor{SingleLine: true, Submit: true}
+	widgets.flagText = widget.Editor{SingleLine: true, Submit: true}
 	widgets.panelList.Axis = layout.Vertical
 	widgets.resultsList.Axis = layout.Vertical
 	widgets.mainList.Axis = layout.Vertical
@@ -136,17 +139,25 @@ func (application *App) layoutWindow(gtx C) D {
 // handleKeys: with the test-name dialog open, Enter confirms it and Escape
 // cancels it. Otherwise Enter starts a timed average (or an automatic
 // acquisition in auto mode), or, while a note is being edited, saves the
-// note and leaves the field (the window-wide Enter filter receives the key
-// before the editors do).
+// note and leaves the field, or, in the User Flag field, places a flag and
+// leaves the field (the window-wide Enter filter receives the key before
+// the editors do). Space places a flag unless a text field has the focus,
+// where it only types a space.
 func (application *App) handleKeys(gtx C) {
 	for {
 		received, ok := gtx.Event(key.Filter{Name: key.NameReturn}, key.Filter{Name: key.NameEnter},
-			key.Filter{Name: key.NameEscape})
+			key.Filter{Name: key.NameEscape}, key.Filter{Name: key.NameSpace})
 		if !ok {
 			break
 		}
 		keyEvent, isKey := received.(key.Event)
 		if !isKey || keyEvent.State != key.Press {
+			continue
+		}
+		if keyEvent.Name == key.NameSpace {
+			if !application.widgets.dialogOpen && !application.editingText(gtx) {
+				application.placeFlag()
+			}
 			continue
 		}
 		if application.widgets.dialogOpen {
@@ -160,6 +171,11 @@ func (application *App) handleKeys(gtx C) {
 		if keyEvent.Name == key.NameEscape {
 			continue
 		}
+		if gtx.Focused(&application.widgets.flagText) {
+			application.placeFlag()
+			gtx.Execute(key.FocusCmd{})
+			continue
+		}
 		if index, row, editing := application.focusedNote(gtx); editing {
 			application.session.SetNote(index, row.note.Text())
 			gtx.Execute(key.FocusCmd{})
@@ -167,6 +183,13 @@ func (application *App) handleKeys(gtx C) {
 		}
 		application.startTimed()
 	}
+}
+
+// editingText reports whether a text field in the window (User Flag or a
+// result note) has the focus.
+func (application *App) editingText(gtx C) bool {
+	_, _, editingNote := application.focusedNote(gtx)
+	return editingNote || gtx.Focused(&application.widgets.flagText)
 }
 
 // focusedNote returns the table row whose note editor has the focus.
@@ -228,6 +251,16 @@ func (application *App) smallButtonStyle(button *widget.Clickable, txt string) m
 	style.TextSize = unit.Sp(13)
 	style.Inset = layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(9), Right: unit.Dp(9)}
 	return style
+}
+
+// borderedEditor draws a text field with a hint inside a thin rounded border.
+func (application *App) borderedEditor(gtx C, field *widget.Editor, hint string) D {
+	editor := material.Editor(application.theme, field, hint)
+	editor.HintColor = colourBorder
+	border := widget.Border{Color: colourBorder, Width: unit.Dp(1), CornerRadius: unit.Dp(4)}
+	return border.Layout(gtx, func(gtx C) D {
+		return layout.UniformInset(unit.Dp(6)).Layout(gtx, editor.Layout)
+	})
 }
 
 // stepperRow lays out "label   - value +" and returns -1 / +1 when a button
@@ -439,6 +472,7 @@ func (application *App) graphData() GraphData {
 		Rejected:        result.rejected,
 		Timed:           application.session.Timed,
 		Pending:         application.session.Pending,
+		Flags:           application.session.Flags,
 		ProvisionalFrom: application.processor.ProvisionalFrom(settings.Processing),
 		SpanSeconds:     settings.SpanSeconds,
 		ShowRaw:         settings.ShowRaw,
@@ -1084,6 +1118,7 @@ func (application *App) layoutPanel(gtx C) D {
 	gtx.Constraints.Min.X, gtx.Constraints.Max.X = width, width
 	sections := []layout.Widget{
 		application.layoutTimedControls,
+		application.layoutUserFlag,
 		application.layoutAlignment,
 		application.layoutRejection,
 		application.layoutStages,
@@ -1172,6 +1207,50 @@ func (application *App) layoutTimedControls(gtx C) D {
 			}),
 		)
 	})
+}
+
+// layoutUserFlag: a text field and a button that mark an event in the raw
+// file and on the graph; active only while recording. The text is kept
+// for the next flag.
+func (application *App) layoutUserFlag(gtx C) D {
+	widgets := application.widgets
+	if widgets.flagButton.Clicked(gtx) {
+		application.placeFlag()
+	}
+	return application.card(gtx, "User Flag", func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, func(gtx C) D {
+						return application.borderedEditor(gtx, &widgets.flagText, "event description")
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+					layout.Rigid(func(gtx C) D {
+						if !application.recording() {
+							gtx = gtx.Disabled()
+						}
+						return material.Button(application.theme, &widgets.flagButton, "User Flag (Space)").Layout(gtx)
+					}),
+				)
+			}),
+			layout.Rigid(func(gtx C) D {
+				return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, application.text(application.flagStatus(), colourMuted))
+			}),
+		)
+	})
+}
+
+// flagStatus describes where flags go, or the latest flag.
+func (application *App) flagStatus() string {
+	if !application.recording() {
+		return "Flags are saved only while recording."
+	}
+	flags := application.session.Flags
+	if len(flags) == 0 {
+		return "Saved in the raw file's flag column, at the first sample after the press."
+	}
+	latest := flags[len(flags)-1]
+	return fmt.Sprintf("Flags: %d · latest at %.2f s: %s", len(flags), float64(latest.Index)/samplesPerSecond, latest.Text)
 }
 
 // layoutAutoSettings: the automatic acquisition's settle time, number of
@@ -1616,13 +1695,8 @@ func (application *App) layoutNameDialog(gtx C) {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(application.text("Test name", colourMuted)),
 				layout.Rigid(func(gtx C) D {
-					editor := material.Editor(application.theme, &widgets.testName, "e.g. 0.25nM_series1")
-					editor.HintColor = colourBorder
 					return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4)}.Layout(gtx, func(gtx C) D {
-						border := widget.Border{Color: colourBorder, Width: unit.Dp(1), CornerRadius: unit.Dp(4)}
-						return border.Layout(gtx, func(gtx C) D {
-							return layout.UniformInset(unit.Dp(6)).Layout(gtx, editor.Layout)
-						})
+						return application.borderedEditor(gtx, &widgets.testName, "e.g. 0.25nM_series1")
 					})
 				}),
 				layout.Rigid(application.text(preview, colourMuted)),
