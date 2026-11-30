@@ -29,7 +29,7 @@
 #define DRDY_HOLDOFF_US 30000 // conversion period is 50 ms at 20 SPS
 #define DRDY_TIMEOUT_US 120000
 
-const uint8_t ads1220_expected_regs[4] = {REG0_AIN01, REG1_NORMAL, REG2, REG3};
+static const uint8_t ads1220_expected_regs[4] = {REG0_AIN01, REG1_NORMAL, REG2, REG3};
 
 static uint32_t last_read_us;
 
@@ -144,7 +144,7 @@ float ads1220_read_temp(void) {
     restart();
     ads1220_read_sample(&c);
     write_reg(1, REG1_NORMAL);
-    // The first sample after the switch back is discarded, as on the Flipper.
+    // The first sample after the switch back is discarded.
     restart();
     return (c >> 10) * 0.03125f; // 14-bit, left-justified
 }
