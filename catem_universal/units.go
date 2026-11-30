@@ -1,7 +1,7 @@
 package main
 
-// Sample rate and code-to-current conversion, the same values as
-// apps/catem_core/run.h (RUN_SPS, RUN_VREF_V, RUN_RF_OHM, RUN_FA_PER_CODE).
+// Sample rate (the ADS1220 at 20 SPS) and code-to-current conversion:
+// REF3030E at TP3 and Rf1 nominal (Bring-up Ch. 3 and 6).
 const (
 	samplesPerSecond = 20
 	referenceVolts   = 2.998

@@ -18,10 +18,10 @@ func TestReadRawTraceRoundTrip(test *testing.T) {
 	}
 	written.SetTemp(21.25)
 	for sample := uint64(0); sample < 5; sample++ {
-		written.AddSample(sample, 1000+int64(sample))
+		written.AddSample(sample, 1000+int64(sample), "-")
 	}
 	written.AddFlag(`cuvette "A", inserted`)
-	written.AddSample(8, 2000)
+	written.AddSample(8, 2000, "-")
 	written.Stop()
 
 	path := filepath.Join(directory, written.RawName)

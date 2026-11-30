@@ -18,7 +18,7 @@ type autoBench struct {
 // run finished on one of them.
 func (bench *autoBench) feed(test *testing.T, run *AutoRun, count int, stable bool) bool {
 	for step := 0; step < count; step++ {
-		bench.session.AddSample(bench.sample, 100000)
+		bench.session.AddSample(bench.sample, 100000, "-")
 		bench.sample++
 		bench.processor.Update(bench.session.Raw, bench.settings)
 		bench.session.UpdateTimed(&bench.processor, bench.settings)
