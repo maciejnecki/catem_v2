@@ -55,7 +55,7 @@ var stageKindsInOrder = []StageKind{StageMean, StageMedian, StageExponential, St
 // controls holds every widget of the window.
 type controls struct {
 	startStop, live, timedStart, timedCancel    widget.Clickable
-	liveView, openTrace                         widget.Clickable
+	liveView, openTrace, checkADC               widget.Clickable
 	stabilityK                                  stepper
 	diagnosticsToggle                           widget.Clickable
 	fitY                                        widget.Clickable
@@ -295,6 +295,9 @@ func (application *App) layoutHeader(gtx C) D {
 	connectionColour := colourWarning
 	if application.connected {
 		connection = fmt.Sprintf("Pico on %s · %s", application.port, application.picoState)
+		if application.picoVersion != "" {
+			connection += " · fw " + application.picoVersion
+		}
 		connectionColour = colourGood
 	}
 	if application.simulating {
@@ -325,6 +328,9 @@ func (application *App) layoutHeader(gtx C) D {
 	}
 	if application.widgets.openTrace.Clicked(gtx) {
 		application.openTrace()
+	}
+	if application.widgets.checkADC.Clicked(gtx) {
+		application.checkADC()
 	}
 	recording := application.recording()
 	if application.widgets.simulate.Clicked(gtx) {
@@ -362,6 +368,7 @@ func (application *App) layoutHeader(gtx C) D {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, lines...)
 			}),
 			layout.Rigid(application.layoutOpenTraceButton),
+			layout.Rigid(application.layoutCheckADCButton),
 			layout.Rigid(application.layoutSimulationButtons),
 			layout.Rigid(application.layoutLiveViewButton),
 			layout.Rigid(func(gtx C) D {
@@ -390,6 +397,16 @@ func (application *App) layoutOpenTraceButton(gtx C) D {
 		gtx = gtx.Disabled()
 	}
 	button := material.Button(application.theme, &application.widgets.openTrace, "Open trace")
+	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
+}
+
+// layoutCheckADCButton: "Check ADC" runs the Pico's ADC self-test; enabled
+// only while connected to a real Pico with nothing running.
+func (application *App) layoutCheckADCButton(gtx C) D {
+	if !application.canCheckADC() {
+		gtx = gtx.Disabled()
+	}
+	button := material.Button(application.theme, &application.widgets.checkADC, "Check ADC")
 	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
 }
 

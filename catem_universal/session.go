@@ -139,7 +139,7 @@ func (session *Session) Start(directory, testName string) error {
 	session.rawFile, session.RawName = file, name
 	session.rawWriter = bufio.NewWriter(file)
 	fmt.Fprintf(session.rawWriter, "# CATEM universal raw stream\n# start,%s\n# test,%s\n# fa_per_code,%.9f\n"+
-		"n,t_s,code,fA,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
+		"n,t_s,code,fA,adc_flag,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
 	session.Active = true
 	return nil
 }
@@ -199,8 +199,9 @@ func (session *Session) SetTemp(temp float64) {
 
 // AddSample stores conversion n from the Pico. When the Pico restarted
 // streaming (n back near 0) the session index continues after the wall-clock
-// time that passed, so the time axis stays true.
-func (session *Session) AddSample(sample uint64, code int64) {
+// time that passed, so the time axis stays true. adcFlag ("-", "T" DRDY
+// timeout or "G" gap, from the Pico) is only recorded in the raw file.
+func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 	now := time.Now()
 	if session.rebase {
 		session.indexOffset, session.rebase = -int64(sample), false
@@ -230,8 +231,8 @@ func (session *Session) AddSample(sample uint64, code int64) {
 		flagField = csvText(flagText)
 	}
 	if session.rawWriter != nil {
-		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f,%s\n", index, float64(index)/samplesPerSecond, code, femtoamps,
-			flagField)
+		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f,%s,%s\n", index, float64(index)/samplesPerSecond, code,
+			femtoamps, adcFlag, flagField)
 		if now.Sub(session.lastFlush) >= time.Second {
 			session.writeFailure(session.rawWriter.Flush())
 			session.lastFlush = now

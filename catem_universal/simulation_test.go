@@ -67,7 +67,7 @@ func TestSessionWithoutFiles(test *testing.T) {
 	}
 	session.SetTemp(20.7)
 	for sample := uint64(0); sample < 10; sample++ {
-		session.AddSample(sample, 1000)
+		session.AddSample(sample, 1000, "-")
 	}
 	result := TimedResult{Number: 1}
 	session.Timed = append(session.Timed, result)
@@ -77,7 +77,7 @@ func TestSessionWithoutFiles(test *testing.T) {
 	if err := session.Restart("", "sim2"); err != nil {
 		test.Fatal(err)
 	}
-	session.AddSample(10, 1000)
+	session.AddSample(10, 1000, "-")
 	session.Stop()
 
 	entries, _ := os.ReadDir(directory)

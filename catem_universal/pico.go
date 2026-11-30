@@ -18,14 +18,17 @@ import (
 const picoVendorID = "2E8A"
 
 // PicoEvent is one thing heard from the Pico link. Kind is "connected",
-// "disconnected", "state", "temp", "sample", "status" or "error".
+// "disconnected", "state", "temp", "sample", "status", "check" or "error".
+// Flag is the sample's ADC flag: "-" normal, "T" DRDY timeout, "G" gap.
 type PicoEvent struct {
 	Kind     string
 	Port     string
 	State    string
+	Version  string
 	Temp     float64
 	Sample   uint64
 	Code     int64
+	Flag     string
 	Gaps     uint64
 	Timeouts uint64
 	Dropped  uint64
@@ -34,8 +37,8 @@ type PicoEvent struct {
 
 // Pico runs the serial link in the background: it finds the Pico, keeps
 // reconnecting, turns its lines into events and sends commands. The Pico
-// only acquires; it is used in its continuous mode ("cont"), which streams
-// every conversion as "@v,c,n,code". With simulation on, a simulated Pico
+// only acquires: "cont" streams every conversion as "@v,n,code,flag" until
+// "stop", and "check" runs its ADC self-test. With simulation on, a simulated Pico
 // (simulation.go) takes the real one's place and real Picos are ignored.
 type Pico struct {
 	mutex      sync.Mutex
@@ -59,7 +62,7 @@ func NewPico(notify func()) *Pico {
 	return pico
 }
 
-// Send queues a command line for the Pico ("cont", "stop", "state").
+// Send queues a command line for the Pico ("cont", "stop", "state", "check").
 func (pico *Pico) Send(command string) {
 	select {
 	case pico.commands <- command:
@@ -214,8 +217,7 @@ func (pico *Pico) serve(port serial.Port) error {
 	}
 }
 
-// parseLine turns one Pico line into an event; lines this app does not use
-// (the run-mode file lines, @sum, @dump, @check) are ignored.
+// parseLine turns one Pico line into an event; other lines are ignored.
 func parseLine(line string) (PicoEvent, bool) {
 	fields := strings.Split(line, ",")
 	switch fields[0] {
@@ -223,20 +225,22 @@ func parseLine(line string) (PicoEvent, bool) {
 		if len(fields) != 4 {
 			return PicoEvent{}, false
 		}
-		sample, errSample := strconv.ParseUint(fields[2], 10, 64)
-		code, errCode := strconv.ParseInt(fields[3], 10, 64)
+		sample, errSample := strconv.ParseUint(fields[1], 10, 64)
+		code, errCode := strconv.ParseInt(fields[2], 10, 64)
 		if errSample != nil || errCode != nil {
 			return PicoEvent{}, false
 		}
-		return PicoEvent{Kind: "sample", Sample: sample, Code: code}, true
+		return PicoEvent{Kind: "sample", Sample: sample, Code: code, Flag: fields[3]}, true
 	case "@s":
-		if len(fields) != 12 {
+		if len(fields) != 4 {
 			return PicoEvent{}, false
 		}
-		gaps, _ := strconv.ParseUint(fields[7], 10, 64)
-		timeouts, _ := strconv.ParseUint(fields[8], 10, 64)
-		dropped, _ := strconv.ParseUint(fields[9], 10, 64)
+		gaps, _ := strconv.ParseUint(fields[1], 10, 64)
+		timeouts, _ := strconv.ParseUint(fields[2], 10, 64)
+		dropped, _ := strconv.ParseUint(fields[3], 10, 64)
 		return PicoEvent{Kind: "status", Gaps: gaps, Timeouts: timeouts, Dropped: dropped}, true
+	case "@check":
+		return parseCheck(fields)
 	case "@temp":
 		if len(fields) != 2 {
 			return PicoEvent{}, false
@@ -251,11 +255,29 @@ func parseLine(line string) (PicoEvent, bool) {
 	return PicoEvent{}, false
 }
 
-// parseState reads the Pico's mode (idle, cont, run, done) from an @state line.
+// parseState reads the Pico's mode (idle or cont) and firmware version from
+// an @state line; a firmware without a version is older than 2.0.0.
 func parseState(line string) PicoEvent {
 	fields := strings.Split(line, ",")
 	if len(fields) < 2 {
 		return PicoEvent{Kind: "error", Text: fmt.Sprintf("unexpected reply %q", line)}
 	}
-	return PicoEvent{Kind: "state", State: fields[1]}
+	event := PicoEvent{Kind: "state", State: fields[1]}
+	if len(fields) == 3 {
+		event.Version = fields[2]
+	}
+	return event
+}
+
+// parseCheck turns the fields of an @check reply (reset registers, setup
+// registers, PASS or FAIL, temperature, samples, timeouts, spacing min and
+// max in ms, mean and sd in codes) into one line of text for the window.
+func parseCheck(fields []string) (PicoEvent, bool) {
+	if len(fields) != 11 {
+		return PicoEvent{}, false
+	}
+	text := fmt.Sprintf("ADC check %s · regs %s (after reset %s) · %s °C · %s samples, %s timeouts, "+
+		"dt %s–%s ms · mean %s, sd %s codes", fields[3], fields[2], fields[1], fields[4], fields[5], fields[6],
+		fields[7], fields[8], fields[9], fields[10])
+	return PicoEvent{Kind: "check", Text: text}, true
 }

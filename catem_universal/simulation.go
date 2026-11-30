@@ -100,7 +100,7 @@ func (pico *Pico) simulate() {
 			}
 		case <-ticker.C:
 			if streaming {
-				pico.push(PicoEvent{Kind: "sample", Sample: sample, Code: signal.Next()})
+				pico.push(PicoEvent{Kind: "sample", Sample: sample, Code: signal.Next(), Flag: "-"})
 				sample++
 			}
 		}

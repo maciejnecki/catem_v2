@@ -18,7 +18,7 @@ func TestSessionRestart(test *testing.T) {
 	}
 	session.SetTemp(21.5)
 	for sample := uint64(0); sample < 50; sample++ {
-		session.AddSample(sample, 1000)
+		session.AddSample(sample, 1000, "-")
 	}
 	session.Timed = append(session.Timed, TimedResult{Number: 1})
 	firstName := session.RawName
@@ -26,7 +26,7 @@ func TestSessionRestart(test *testing.T) {
 		test.Fatal(err)
 	}
 	for sample := uint64(50); sample < 60; sample++ {
-		session.AddSample(sample, 2000)
+		session.AddSample(sample, 2000, "-")
 	}
 	session.Stop()
 
@@ -150,12 +150,12 @@ func TestSessionRestartFromLiveView(test *testing.T) {
 		test.Fatal(err)
 	}
 	for sample := uint64(0); sample < 20; sample++ {
-		session.AddSample(sample, 1000)
+		session.AddSample(sample, 1000, "-")
 	}
 	if err := session.Restart(directory, "recorded"); err != nil {
 		test.Fatal(err)
 	}
-	session.AddSample(20, 1000)
+	session.AddSample(20, 1000, "-")
 	session.Stop()
 	content, err := os.ReadFile(filepath.Join(directory, session.RawName))
 	if err != nil {
@@ -177,13 +177,13 @@ func TestSessionFlags(test *testing.T) {
 	if err := session.Start(directory, "flags"); err != nil {
 		test.Fatal(err)
 	}
-	session.AddSample(0, 1000)
+	session.AddSample(0, 1000, "-")
 	session.AddFlag(`50Hz "burst"`)
 	session.AddFlag("second")
-	session.AddSample(1, 1000)
-	session.AddSample(2, 1000)
+	session.AddSample(1, 1000, "-")
+	session.AddSample(2, 1000, "T")
 	session.AddFlag("")
-	session.AddSample(3, 1000)
+	session.AddSample(3, 1000, "-")
 	session.Stop()
 
 	if len(session.Flags) != 2 || session.Flags[0] != (UserFlag{Index: 1, Text: `50Hz "burst"; second`}) ||
@@ -195,9 +195,9 @@ func TestSessionFlags(test *testing.T) {
 		test.Fatal(err)
 	}
 	text := string(content)
-	for _, want := range []string{"\nn,t_s,code,fA,flag\n", "\n0,0.00,1000,35.7389,\n",
-		"\n1,0.05,1000,35.7389,\"50Hz \"\"burst\"\"; second\"\n", "\n2,0.10,1000,35.7389,\n",
-		"\n3,0.15,1000,35.7389,\"\"\n"} {
+	for _, want := range []string{"\nn,t_s,code,fA,adc_flag,flag\n", "\n0,0.00,1000,35.7389,-,\n",
+		"\n1,0.05,1000,35.7389,-,\"50Hz \"\"burst\"\"; second\"\n", "\n2,0.10,1000,35.7389,T,\n",
+		"\n3,0.15,1000,35.7389,-,\"\"\n"} {
 		if !strings.Contains(text, want) {
 			test.Fatalf("raw file lacks %q:\n%s", want, text)
 		}

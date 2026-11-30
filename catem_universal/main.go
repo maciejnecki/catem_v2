@@ -38,13 +38,14 @@ type App struct {
 	dirty     bool
 	widgets   *controls
 
-	pico       *Pico
-	connected  bool
-	simulating bool
-	liveView   bool
-	port       string
-	picoState  string
-	message    string
+	pico        *Pico
+	connected   bool
+	simulating  bool
+	liveView    bool
+	port        string
+	picoState   string
+	picoVersion string
+	message     string
 
 	session   Session
 	processor Processor
@@ -202,8 +203,7 @@ func (application *App) cancelTimed() {
 
 // handlePicoEvent reacts to one event from the link. On (re)connection the
 // Pico's state decides: an acquisition in progress resumes streaming; a
-// stream nobody asked for is stopped; a recorded run from the terminal apps
-// is left alone.
+// stream nobody asked for is stopped.
 func (application *App) handlePicoEvent(event PicoEvent) {
 	session := &application.session
 	switch event.Kind {
@@ -221,16 +221,13 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 			application.message = "Pico disconnected (" + event.Text + "); reconnecting, acquisition continues."
 		}
 	case "state":
-		application.picoState = event.State
+		application.picoState, application.picoVersion = event.State, event.Version
 		switch {
 		case session.Active && event.State == "idle":
 			application.pico.Send("cont")
 		case !session.Active && event.State == "cont":
 			application.pico.Send("stop")
 			application.picoState = "idle"
-		case event.State == "run" || event.State == "done":
-			application.message = fmt.Sprintf("The Pico holds a recorded run (%s). Finish or clear it with "+
-				"catem_mac / catem_win before acquiring here.", event.State)
 		}
 	case "temp":
 		if session.Active {
@@ -239,7 +236,7 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 	case "sample":
 		if session.Active {
 			application.picoState = "cont"
-			session.AddSample(event.Sample, event.Code)
+			session.AddSample(event.Sample, event.Code, event.Flag)
 		}
 	case "status":
 		if session.Active {
@@ -250,7 +247,24 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 			session.Stop()
 		}
 		application.message = "Pico: " + event.Text
+	case "check":
+		application.message = event.Text
 	}
+}
+
+// checkADC asks the Pico for its ADC self-test; the reply is shown in the
+// message line. Only while connected to a real Pico with nothing running.
+func (application *App) checkADC() {
+	if !application.canCheckADC() {
+		return
+	}
+	application.message = "ADC check running ..."
+	application.pico.Send("check")
+}
+
+// canCheckADC reports whether the ADC check can run now.
+func (application *App) canCheckADC() bool {
+	return application.connected && !application.simulating && !application.session.Active
 }
 
 // toggleSession stops an acquisition, or asks for the test name to start one
