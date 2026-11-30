@@ -42,22 +42,24 @@ type UserFlag struct {
 // Session is one acquisition from Start to Stop: every conversion in fA,
 // indexed from the session start (NaN = missing), its raw CSV, the user
 // flags and the timed averages with their CSV. TestName is part of both file
-// names.
+// names. OpenedPath is set when the session is a saved raw CSV opened for
+// review rather than an acquisition.
 type Session struct {
-	Active    bool
-	StartTime time.Time
-	TestName  string
-	Raw       []float64
-	TempC     float64
-	Gaps      uint64
-	Timeouts  uint64
-	Dropped   uint64
-	RawName   string
-	TimedName string
-	FileError string
-	Timed     []TimedResult
-	Pending   *TimedResult
-	Flags     []UserFlag
+	Active     bool
+	StartTime  time.Time
+	TestName   string
+	Raw        []float64
+	TempC      float64
+	Gaps       uint64
+	Timeouts   uint64
+	Dropped    uint64
+	RawName    string
+	TimedName  string
+	FileError  string
+	Timed      []TimedResult
+	Pending    *TimedResult
+	Flags      []UserFlag
+	OpenedPath string
 
 	directory      string
 	pendingFlags   []string

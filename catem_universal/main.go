@@ -6,10 +6,12 @@
 // timed_<start>_<test>.csv in the data folder (default
 // ~/Documents/catem_runs, or the first command-line argument); the test name
 // is asked for before each acquisition. Live View streams and
-// processes the same way but saves nothing.
+// processes the same way but saves nothing. Open trace loads a saved raw CSV
+// back into the graph to review it with the processing settings.
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +25,7 @@ import (
 	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
+	"gioui.org/x/explorer"
 )
 
 // App is the whole application state; it is only touched from the window
@@ -53,6 +56,17 @@ type App struct {
 	showDiagnostics bool
 	diagnostics     Diagnostics
 	diagnosticsTime time.Time
+
+	explorer     *explorer.Explorer
+	openingTrace bool
+	openedTraces chan openedTrace
+}
+
+// openedTrace is the outcome of the Open trace file dialog: the session read
+// from the chosen file, or why there is none.
+type openedTrace struct {
+	session *Session
+	err     error
 }
 
 func main() {
@@ -87,13 +101,15 @@ func newApp(window *app.Window, directory string) *App {
 	theme.Palette.ContrastBg = colourProcessed
 	settings := loadSettings(directory)
 	application := &App{
-		window:    window,
-		theme:     theme,
-		directory: directory,
-		settings:  settings,
-		widgets:   newControls(settings),
-		graph:     Graph{Follow: true},
-		picoState: "unknown",
+		window:       window,
+		theme:        theme,
+		directory:    directory,
+		settings:     settings,
+		widgets:      newControls(settings),
+		graph:        Graph{Follow: true},
+		picoState:    "unknown",
+		explorer:     explorer.NewExplorer(window),
+		openedTraces: make(chan openedTrace, 1),
 	}
 	application.pico = NewPico(window.Invalidate)
 	return application
@@ -103,7 +119,9 @@ func newApp(window *app.Window, directory string) *App {
 func (application *App) run() {
 	var ops op.Ops
 	for {
-		switch received := application.window.Event().(type) {
+		received := application.window.Event()
+		application.explorer.ListenEvents(received)
+		switch received := received.(type) {
 		case app.DestroyEvent:
 			application.shutdown()
 			return
@@ -128,6 +146,7 @@ func (application *App) update() {
 	for _, event := range application.pico.Drain() {
 		application.handlePicoEvent(event)
 	}
+	application.receiveTrace()
 	application.processor.Update(application.session.Raw, application.settings.Processing)
 	application.stability = Stability{}
 	if application.session.Active {
@@ -324,13 +343,66 @@ func (application *App) recordFromLiveView(testName string) bool {
 		return false
 	}
 	application.message = ""
+	application.resetView()
+	return true
+}
+
+// resetView starts the processing, the graph and the results table again
+// for a new session's data.
+func (application *App) resetView() {
 	application.processor = Processor{}
 	application.graph.Follow = true
 	application.graph.refitNeeded = true
 	widgets := application.widgets
 	widgets.resultsShown, widgets.resultRows = 0, nil
 	widgets.resultsList.Position = layout.Position{}
-	return true
+}
+
+// openTrace shows the OS file dialog for a saved raw CSV when nothing is
+// acquiring and no dialog is already open. The dialog blocks, so it and the
+// reading of the file run on their own goroutine; receiveTrace takes the
+// outcome on the window goroutine.
+func (application *App) openTrace() {
+	if application.session.Active || application.openingTrace {
+		return
+	}
+	application.openingTrace = true
+	go func() {
+		file, err := application.explorer.ChooseFile(".csv")
+		outcome := openedTrace{err: err}
+		if err == nil {
+			path := "opened trace"
+			if osFile, isOSFile := file.(*os.File); isOSFile {
+				path = osFile.Name()
+			}
+			outcome.session, outcome.err = readRawTrace(file, path)
+			file.Close()
+		}
+		application.openedTraces <- outcome
+		application.window.Invalidate()
+	}()
+}
+
+// receiveTrace shows a trace the file dialog opened, unless an acquisition
+// started meanwhile; a cancelled dialog changes nothing.
+func (application *App) receiveTrace() {
+	select {
+	case outcome := <-application.openedTraces:
+		application.openingTrace = false
+		switch {
+		case errors.Is(outcome.err, explorer.ErrUserDecline):
+		case outcome.err != nil:
+			application.message = "Cannot open the trace: " + outcome.err.Error()
+		case application.session.Active:
+			application.message = "The trace was not opened: an acquisition is running."
+		default:
+			application.session = *outcome.session
+			application.message = ""
+			application.auto = nil
+			application.resetView()
+		}
+	default:
+	}
 }
 
 // openNameDialog asks for the test name before a new acquisition.
