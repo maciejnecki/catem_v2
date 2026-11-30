@@ -217,6 +217,9 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 	case "disconnected":
 		application.connected = false
 		application.picoState = "disconnected"
+		if application.message == checkRunningMessage {
+			application.message = "ADC check: the Pico disconnected before replying."
+		}
 		if session.Active {
 			application.message = "Pico disconnected (" + event.Text + "); reconnecting, acquisition continues."
 		}
@@ -252,13 +255,16 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 	}
 }
 
+// checkRunningMessage shows while the Pico runs its ADC check.
+const checkRunningMessage = "ADC check running ..."
+
 // checkADC asks the Pico for its ADC self-test; the reply is shown in the
 // message line. Only while connected to a real Pico with nothing running.
 func (application *App) checkADC() {
 	if !application.canCheckADC() {
 		return
 	}
-	application.message = "ADC check running ..."
+	application.message = checkRunningMessage
 	application.pico.Send("check")
 }
 

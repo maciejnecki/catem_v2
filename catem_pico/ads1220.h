@@ -16,8 +16,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-extern const uint8_t ads1220_expected_regs[4];
-
 void ads1220_init(void);
 
 // Stops conversions so the ADC idles until the next setup.
