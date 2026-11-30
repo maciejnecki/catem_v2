@@ -1,5 +1,4 @@
-// ADS1220 driver for the Pico 2 SPI0. Same API and register logic as
-// apps/catem_flipper/ads1220 (port of tests/pico_test/main.c).
+// ADS1220 driver for the Pico 2 SPI0 (port of tests/pico_test/main.c).
 // Configuration per CATEM_SENSOR_DESIGN.md Ch. 15.3.
 //
 // Wiring (Bring-up Ch. 4.1), J1 pin -> Pico 2 pin:

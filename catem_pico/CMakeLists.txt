@@ -25,12 +25,9 @@ project(catem_pico C CXX ASM)
 
 pico_sdk_init()
 
-# The shared run core (apps/catem_core), used unchanged (SENSOR_APP.md Ch. 7.1)
-set(RUN_CORE ${CMAKE_CURRENT_LIST_DIR}/../catem_core)
-set(APP_SOURCES main.c ads1220.c store.c ${RUN_CORE}/run.c)
+set(APP_SOURCES main.c ads1220.c)
 
 add_executable(catem_pico ${APP_SOURCES})
-target_include_directories(catem_pico PRIVATE ${RUN_CORE})
 target_link_libraries(catem_pico pico_stdlib hardware_spi)
 # Same warnings as the Flipper build, on the app sources only (not the SDK)
 set_source_files_properties(${APP_SOURCES} PROPERTIES COMPILE_OPTIONS
