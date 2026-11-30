@@ -55,7 +55,7 @@ var stageKindsInOrder = []StageKind{StageMean, StageMedian, StageExponential, St
 // controls holds every widget of the window.
 type controls struct {
 	startStop, live, timedStart, timedCancel    widget.Clickable
-	liveView                                    widget.Clickable
+	liveView, openTrace                         widget.Clickable
 	stabilityK                                  stepper
 	diagnosticsToggle                           widget.Clickable
 	fitY                                        widget.Clickable
@@ -304,17 +304,27 @@ func (application *App) layoutHeader(gtx C) D {
 	details := fmt.Sprintf("Data folder %s", application.directory)
 	if session.RawName != "" {
 		details = fmt.Sprintf("%s · %s", application.directory, session.RawName)
+
+		// An opened trace shows its own path; its link counters were not saved
+		if session.OpenedPath != "" {
+			details = "Opened " + session.OpenedPath
+		}
 		if !math.IsNaN(session.TempC) {
 			details += fmt.Sprintf(" · board %.2f °C", session.TempC)
 		}
-		details += fmt.Sprintf(" · gaps %d · timeouts %d · dropped %d", session.Gaps, session.Timeouts,
-			session.Dropped)
+		if session.OpenedPath == "" {
+			details += fmt.Sprintf(" · gaps %d · timeouts %d · dropped %d", session.Gaps, session.Timeouts,
+				session.Dropped)
+		}
 	}
 	if application.widgets.startStop.Clicked(gtx) {
 		application.toggleSession()
 	}
 	if application.widgets.liveView.Clicked(gtx) {
 		application.toggleLiveView()
+	}
+	if application.widgets.openTrace.Clicked(gtx) {
+		application.openTrace()
 	}
 	recording := application.recording()
 	if application.widgets.simulate.Clicked(gtx) {
@@ -351,6 +361,7 @@ func (application *App) layoutHeader(gtx C) D {
 				}
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, lines...)
 			}),
+			layout.Rigid(application.layoutOpenTraceButton),
 			layout.Rigid(application.layoutSimulationButtons),
 			layout.Rigid(application.layoutLiveViewButton),
 			layout.Rigid(func(gtx C) D {
@@ -370,6 +381,16 @@ func (application *App) layoutHeader(gtx C) D {
 			}),
 		)
 	})
+}
+
+// layoutOpenTraceButton: "Open trace" opens a saved raw CSV for review;
+// disabled while acquiring or while its file dialog is open.
+func (application *App) layoutOpenTraceButton(gtx C) D {
+	if application.session.Active || application.openingTrace {
+		gtx = gtx.Disabled()
+	}
+	button := material.Button(application.theme, &application.widgets.openTrace, "Open trace")
+	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
 }
 
 // layoutLiveViewButton: "Live View" when nothing is running, "Stop live
