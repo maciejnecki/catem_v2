@@ -67,7 +67,10 @@ type controls struct {
 	showBaseline, showTimed, showMinMax         widget.Bool
 	stageRows                                   []*stageRow
 	addStage                                    map[StageKind]*widget.Clickable
-	panelList, resultsList, mainList            widget.List
+	filterList, acquisitionList                 widget.List
+	resultsList, mainList                       widget.List
+	filterTab, acquisitionTab                   widget.Clickable
+	panelTab                                    string
 	toolbarList                                 layout.List
 	resultsShown                                int
 	resultRows                                  []*resultRow
@@ -84,6 +87,12 @@ type controls struct {
 	flagText                                    widget.Editor
 	flagButton                                  widget.Clickable
 }
+
+// Tabs of the right column.
+const (
+	panelTabFilters     = "filters"
+	panelTabAcquisition = "acquisition"
+)
 
 // Timed-average modes (values of the mode radio buttons).
 const (
@@ -111,7 +120,9 @@ func newControls(settings AppSettings) *controls {
 	}
 	widgets.testName = widget.Editor{SingleLine: true, Submit: true}
 	widgets.flagText = widget.Editor{SingleLine: true, Submit: true}
-	widgets.panelList.Axis = layout.Vertical
+	widgets.filterList.Axis = layout.Vertical
+	widgets.acquisitionList.Axis = layout.Vertical
+	widgets.panelTab = panelTabAcquisition
 	widgets.resultsList.Axis = layout.Vertical
 	widgets.mainList.Axis = layout.Vertical
 	widgets.toolbarList.Alignment = layout.Middle
@@ -288,7 +299,9 @@ func (application *App) stepperRow(gtx C, control *stepper, label, value string)
 	return direction, dimensions
 }
 
-// layoutHeader shows the connection, the session files and Start / Stop.
+// layoutHeader shows the connection and the session files, with Open
+// trace, Bluetooth, Live View, and in the diagnostic view Check ADC and
+// Simulate. Start / Stop acquisition is in the Acquisition tab.
 func (application *App) layoutHeader(gtx C) D {
 	session := &application.session
 	connection := "Searching for the sensor (USB) ..."
@@ -326,9 +339,6 @@ func (application *App) layoutHeader(gtx C) D {
 				session.Dropped)
 		}
 	}
-	if application.widgets.startStop.Clicked(gtx) {
-		application.toggleSession()
-	}
 	if application.widgets.liveView.Clicked(gtx) {
 		application.toggleLiveView()
 	}
@@ -338,7 +348,6 @@ func (application *App) layoutHeader(gtx C) D {
 	if application.widgets.checkADC.Clicked(gtx) {
 		application.checkADC()
 	}
-	recording := application.recording()
 	if application.widgets.simulate.Clicked(gtx) {
 		application.toggleSimulation()
 	}
@@ -381,21 +390,6 @@ func (application *App) layoutHeader(gtx C) D {
 			layout.Rigid(application.layoutBluetoothButton),
 			layout.Rigid(application.layoutSimulationButtons),
 			layout.Rigid(application.layoutLiveViewButton),
-			layout.Rigid(func(gtx C) D {
-				caption := "Start acquisition"
-				if recording {
-					caption = "Stop acquisition"
-				}
-				button := material.Button(application.theme, &application.widgets.startStop, caption)
-				button.Background = colourGood
-				if recording {
-					button.Background = colourWarning
-				}
-				if !recording && !application.connected {
-					gtx = gtx.Disabled()
-				}
-				return button.Layout(gtx)
-			}),
 		)
 	})
 }
@@ -410,9 +404,13 @@ func (application *App) layoutOpenTraceButton(gtx C) D {
 	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
 }
 
-// layoutCheckADCButton: "Check ADC" runs the Pico's ADC self-test; enabled
-// only while connected to a real Pico with nothing running.
+// layoutCheckADCButton: "Check ADC" runs the Pico's ADC self-test; shown
+// only in the diagnostic view, enabled only while connected to a real Pico
+// with nothing running.
 func (application *App) layoutCheckADCButton(gtx C) D {
+	if !application.showDiagnostics {
+		return D{}
+	}
 	if !application.canCheckADC() {
 		gtx = gtx.Disabled()
 	}
@@ -448,12 +446,12 @@ func (application *App) layoutBluetoothButton(gtx C) D {
 	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
 }
 
-// layoutSimulationButtons: "Simulate" while no sensor is connected and
-// Bluetooth is off; while simulating, "Simulate insert" and "End
-// simulation".
+// layoutSimulationButtons: "Simulate" in the diagnostic view while no sensor
+// is connected and Bluetooth is off; while simulating, in every view,
+// "Simulate insert" and "End simulation".
 func (application *App) layoutSimulationButtons(gtx C) D {
 	widgets := application.widgets
-	if !application.simulating && (application.connected || application.bluetooth) {
+	if !application.simulating && (application.connected || application.bluetooth || !application.showDiagnostics) {
 		return D{}
 	}
 	caption := "Simulate"
@@ -484,8 +482,8 @@ const (
 	tableChrome       = unit.Dp(110)
 )
 
-// layoutMain is the left side as a scrolling page: toolbar and reading
-// panel, then the graph filling the window except for the top of the table
+// layoutMain is the left side as a scrolling page: reading panel and
+// toolbar (the graph settings, right above the graph), then the graph filling the window except for the top of the table
 // peeking out, then the table, tall enough for 20 rows. The page scrolls first; the table only
 // scrolls itself once it holds more rows than it shows. The mouse wheel over
 // the graph still zooms time, so the page scrolls with the wheel over the
@@ -496,8 +494,8 @@ func (application *App) layoutMain(gtx C) D {
 	sections := []layout.Widget{
 		func(gtx C) D {
 			dimensions := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(application.layoutToolbar),
 				layout.Rigid(application.layoutReading),
+				layout.Rigid(application.layoutToolbar),
 			)
 			application.toolbarHeight = dimensions.Size.Y
 			return dimensions
@@ -1175,19 +1173,117 @@ func (application *App) updateNote(gtx C, index int, row *resultRow) {
 	gtx.Execute(op.InvalidateCmd{At: row.lastEdit.Add(noteSaveDelay)})
 }
 
-// layoutPanel is the right side: timed average and processing controls.
+// layoutPanel is the right side: tabs on top switch between Acquisition
+// (Start / Stop, timed average, user flag) and Filter Setup (alignment,
+// rejection, filters); each tab scrolls on its own.
 func (application *App) layoutPanel(gtx C) D {
 	width := gtx.Dp(400)
 	gtx.Constraints.Min.X, gtx.Constraints.Max.X = width, width
+	widgets := application.widgets
+	if widgets.filterTab.Clicked(gtx) {
+		widgets.panelTab = panelTabFilters
+	}
+	if widgets.acquisitionTab.Clicked(gtx) {
+		widgets.panelTab = panelTabAcquisition
+	}
+	list := &widgets.acquisitionList
 	sections := []layout.Widget{
+		application.layoutAcquisition,
 		application.layoutTimedControls,
 		application.layoutUserFlag,
-		application.layoutAlignment,
-		application.layoutRejection,
-		application.layoutStages,
 	}
-	return material.List(application.theme, &application.widgets.panelList).Layout(gtx, len(sections),
-		func(gtx C, index int) D { return sections[index](gtx) })
+	if widgets.panelTab == panelTabFilters {
+		list = &widgets.filterList
+		sections = []layout.Widget{
+			application.layoutAlignment,
+			application.layoutRejection,
+			application.layoutStages,
+		}
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(application.layoutPanelTabs),
+		layout.Flexed(1, func(gtx C) D {
+			return material.List(application.theme, list).Layout(gtx, len(sections),
+				func(gtx C, index int) D { return sections[index](gtx) })
+		}),
+	)
+}
+
+// layoutPanelTabs: the two tabs side by side as labels over a thin grey
+// line; the open tab in bold blue with a thick blue underline, the other in
+// grey, darker under the pointer.
+func (application *App) layoutPanelTabs(gtx C) D {
+	widgets := application.widgets
+	tab := func(button *widget.Clickable, value, caption string) layout.FlexChild {
+		return layout.Flexed(1, func(gtx C) D {
+			active := widgets.panelTab == value
+			return button.Layout(gtx, func(gtx C) D {
+				pointer.CursorPointer.Add(gtx.Ops)
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx C) D {
+						label := material.Body1(application.theme, caption)
+						label.Alignment = text.Middle
+						label.Color = colourMuted
+						if button.Hovered() {
+							label.Color = colourAxisText
+						}
+						if active {
+							label.Color, label.Font.Weight = colourProcessed, 600
+						}
+						inset := layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(8)}
+						return inset.Layout(gtx, label.Layout)
+					}),
+					layout.Rigid(func(gtx C) D { return application.tabUnderline(gtx, active) }),
+				)
+			})
+		})
+	}
+	return layout.Inset{Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
+		return layout.Flex{}.Layout(gtx,
+			tab(&widgets.filterTab, panelTabFilters, "Filter Setup"),
+			tab(&widgets.acquisitionTab, panelTabAcquisition, "Acquisition"),
+		)
+	})
+}
+
+// tabUnderline is the strip under a tab, 3 dp tall: filled blue for the open
+// tab, a 1 dp grey line along its bottom for the other.
+func (application *App) tabUnderline(gtx C, active bool) D {
+	size := image.Pt(gtx.Constraints.Max.X, gtx.Dp(3))
+	line := image.Rectangle{Min: image.Pt(0, size.Y-gtx.Dp(1)), Max: size}
+	colour := colourBorder
+	if active {
+		line.Min.Y, colour = 0, colourProcessed
+	}
+	paint.FillShape(gtx.Ops, colour, clip.Rect(line).Op())
+	return D{Size: size}
+}
+
+// layoutAcquisition: the Acquisition card with Start / Stop acquisition,
+// green to start, amber to stop, disabled with no sensor.
+func (application *App) layoutAcquisition(gtx C) D {
+	widgets := application.widgets
+	if widgets.startStop.Clicked(gtx) {
+		application.toggleSession()
+	}
+	recording := application.recording()
+	return application.card(gtx, "Acquisition", func(gtx C) D {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		caption := "Start acquisition"
+		if recording {
+			caption = "Stop acquisition"
+		}
+		button := material.Button(application.theme, &widgets.startStop, caption)
+		button.Background = colourGood
+		if recording {
+			button.Background = colourWarning
+		}
+		if !recording && !application.connected {
+			gtx = gtx.Disabled()
+		}
+		return button.Layout(gtx)
+	})
 }
 
 // layoutTimedControls: manual or auto mode, length, the automatic
