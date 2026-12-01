@@ -67,27 +67,26 @@ type GraphData struct {
 
 // Graph is the zoomable, pannable time plot. While Follow is set it shows the
 // newest SpanSeconds; scrolling or dragging freezes the view until Follow is
-// set again. The y axis is dynamic (fitted with headroom and held, see
-// updateValueRange) or frozen at yLow .. yHigh; Shift+wheel and Shift+drag
-// adjust it by hand and freeze it.
+// set again. Its two value axes, fA (values) and the S9705's Hz (hz), follow
+// one y mode: dynamic (each fitted with headroom and held, see
+// dynamicAxis.update) or frozen; Shift+wheel and Shift+drag adjust the fA
+// axis by hand, Shift+Cmd+wheel (Ctrl on Windows) the Hz axis, and each
+// freezes both.
 type Graph struct {
-	Follow        bool
-	YFrozen       bool
-	viewStart     float64
-	viewEnd       float64
-	yLow          float64
-	yHigh         float64
-	fitRequested  bool
-	refitNeeded   bool
-	lastView      viewKey
-	underusedFrom time.Time
-	dragging      bool
-	dragValue     bool
-	dragX         float32
-	dragY         float32
-	hovering      bool
-	hoverX        float32
-	hoverY        float32
+	Follow       bool
+	YFrozen      bool
+	viewStart    float64
+	viewEnd      float64
+	values       dynamicAxis
+	hz           dynamicAxis
+	fitRequested bool
+	dragging     bool
+	dragValue    bool
+	dragX        float32
+	dragY        float32
+	hovering     bool
+	hoverX       float32
+	hoverY       float32
 }
 
 // viewKey identifies the time view the user chose: following with a span,
@@ -110,6 +109,57 @@ const (
 	underusedTime     = 2 * time.Second
 )
 
+// dynamicAxis is one value axis: its range low .. high and what decides a
+// dynamic refit (see update).
+type dynamicAxis struct {
+	low, high     float64
+	refitNeeded   bool
+	lastView      viewKey
+	underusedFrom time.Time
+}
+
+// update sets the axis for the visible data low .. high (found: there is
+// some). fit: fitted once with the Fit button's headroom. frozen: unchanged
+// once it has a range. Dynamic: fitted with headroom and then held; refitted
+// when the visible data overflows it, when the data has used less than
+// underusedShare of the height for underusedTime, and when the time view
+// changes (span, time zoom or pan, back to live).
+func (axis *dynamicAxis) update(now time.Time, low, high float64, found bool, view viewKey, fit, frozen bool) {
+	if fit {
+		axis.low, axis.high = paddedRange(low, high, found, fitButtonHeadroom)
+		return
+	}
+	if frozen && axis.high > axis.low {
+		return
+	}
+	refit := axis.refitNeeded || axis.high <= axis.low || view != axis.lastView
+	axis.lastView = view
+	if found && (low < axis.low || high > axis.high) {
+		refit = true
+	}
+
+	// Under-use counts only while it lasts without a break
+	if found && high-low < underusedShare*(axis.high-axis.low) {
+		if axis.underusedFrom.IsZero() {
+			axis.underusedFrom = now
+		} else if now.Sub(axis.underusedFrom) >= underusedTime {
+			refit = true
+		}
+	} else {
+		axis.underusedFrom = time.Time{}
+	}
+
+	if refit {
+		axis.low, axis.high = paddedRange(low, high, found, dynamicHeadroom)
+		axis.refitNeeded, axis.underusedFrom = false, time.Time{}
+	}
+}
+
+// RefitY makes both dynamic axes fit afresh at the next frame.
+func (graph *Graph) RefitY() {
+	graph.values.refitNeeded, graph.hz.refitNeeded = true, true
+}
+
 // FreezeY holds the y range now on screen.
 func (graph *Graph) FreezeY() {
 	graph.YFrozen = true
@@ -119,7 +169,7 @@ func (graph *Graph) FreezeY() {
 func (graph *Graph) DynamicY() {
 	graph.YFrozen = false
 	graph.fitRequested = false
-	graph.refitNeeded = true
+	graph.RefitY()
 }
 
 // FitY fits the y axis once to the visible data at the next frame, then
@@ -177,7 +227,7 @@ func (area plotArea) secondsAt(x float32) float64 {
 
 // Layout handles the mouse and draws the graph into the whole space given:
 // the light detector in fA on the left axis, the S9705 in Hz on the right
-// axis (always fitted to the visible data), either one hidden by its toggle.
+// axis, both following the y mode, either one hidden by its toggle.
 func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data GraphData) layout.Dimensions {
 	size := gtx.Constraints.Max
 	showHz := data.ShowS9705 && data.HasS9705
@@ -192,21 +242,16 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	totalSeconds := float64(len(data.Raw)) / samplesPerSecond
 	graph.updateTimeRange(totalSeconds, data.SpanSeconds)
 	area.timeStart, area.timeEnd = graph.viewStart, graph.viewEnd
-	area.valueLow, area.valueHigh = graph.yLow, graph.yHigh
+	area.valueLow, area.valueHigh = graph.values.low, graph.values.high
 	graph.handlePointer(gtx, area, totalSeconds)
 	area.timeStart, area.timeEnd = graph.viewStart, graph.viewEnd
 
 	// Visible samples and the y ranges for them
 	first, last := graph.VisibleRange(len(data.Raw))
-	if data.ShowDetector {
-		graph.updateValueRange(gtx.Now, data, first, last)
-	}
-	area.valueLow, area.valueHigh = graph.yLow, graph.yHigh
+	graph.updateValueRanges(gtx.Now, data, first, last)
+	area.valueLow, area.valueHigh = graph.values.low, graph.values.high
 	hzArea := area
-	if showHz {
-		low, high, found := seriesExtent(data.S9705Hz, first, last)
-		hzArea.valueLow, hzArea.valueHigh = paddedRange(low, high, found, fitButtonHeadroom)
-	}
+	hzArea.valueLow, hzArea.valueHigh = graph.hz.low, graph.hz.high
 
 	paint.FillShape(gtx.Ops, colourBackground, clip.Rect{Max: size}.Op())
 	graph.drawGrid(gtx, theme, area, data.ShowDetector)
@@ -313,10 +358,17 @@ func (graph *Graph) handlePointer(gtx layout.Context, area plotArea, totalSecond
 		}
 		width := graph.viewEnd - graph.viewStart
 		shiftHeld := pointerEvent.Modifiers.Contain(key.ModShift)
+		shortcutHeld := pointerEvent.Modifiers.Contain(key.ModShortcut)
 		switch pointerEvent.Kind {
 		case pointer.Scroll:
-			if shiftHeld && graph.yHigh > graph.yLow {
-				graph.zoomValues(area, pointerEvent)
+			if shiftHeld && shortcutHeld && graph.hz.high > graph.hz.low {
+				hzArea := area
+				hzArea.valueLow, hzArea.valueHigh = graph.hz.low, graph.hz.high
+				graph.zoomAxis(&graph.hz, hzArea, pointerEvent)
+				continue
+			}
+			if shiftHeld && graph.values.high > graph.values.low {
+				graph.zoomAxis(&graph.values, area, pointerEvent)
 				continue
 			}
 			if pointerEvent.Scroll.Y != 0 {
@@ -336,9 +388,9 @@ func (graph *Graph) handlePointer(gtx layout.Context, area plotArea, totalSecond
 			graph.dragging, graph.dragX, graph.dragY = true, pointerEvent.Position.X, pointerEvent.Position.Y
 			graph.dragValue = shiftHeld
 		case pointer.Drag:
-			if graph.dragging && graph.dragValue && graph.yHigh > graph.yLow {
-				shift := float64(pointerEvent.Position.Y-graph.dragY) / float64(area.rect.Dy()) * (graph.yHigh - graph.yLow)
-				graph.yLow, graph.yHigh = graph.yLow+shift, graph.yHigh+shift
+			if graph.dragging && graph.dragValue && graph.values.high > graph.values.low {
+				shift := float64(pointerEvent.Position.Y-graph.dragY) / float64(area.rect.Dy()) * (graph.values.high - graph.values.low)
+				graph.values.low, graph.values.high = graph.values.low+shift, graph.values.high+shift
 				graph.dragY = pointerEvent.Position.Y
 				graph.YFrozen, graph.fitRequested = true, false
 			} else if graph.dragging {
@@ -359,60 +411,42 @@ func (graph *Graph) handlePointer(gtx layout.Context, area plotArea, totalSecond
 	}
 }
 
-// zoomValues zooms the y axis around the value under the mouse. A mouse
-// wheel with Shift may arrive as horizontal scroll, so either axis counts.
-func (graph *Graph) zoomValues(area plotArea, pointerEvent pointer.Event) {
+// zoomAxis zooms one value axis (fA with Shift, Hz with Shift + Cmd, Ctrl on
+// Windows) around the value under the mouse; area is that axis's plot area.
+// A mouse wheel with Shift may arrive as horizontal scroll, so either
+// direction counts. Like any change by hand, it freezes the y mode.
+func (graph *Graph) zoomAxis(axis *dynamicAxis, area plotArea, pointerEvent pointer.Event) {
 	amount := pointerEvent.Scroll.Y
 	if amount == 0 {
 		amount = pointerEvent.Scroll.X
 	}
 	anchor := area.valueAt(pointerEvent.Position.Y)
 	factor := math.Exp(float64(amount) / 400)
-	graph.yLow = anchor - (anchor-graph.yLow)*factor
-	graph.yHigh = anchor + (graph.yHigh-anchor)*factor
+	axis.low = anchor - (anchor-axis.low)*factor
+	axis.high = anchor + (axis.high-anchor)*factor
 	graph.YFrozen, graph.fitRequested = true, false
 }
 
-// updateValueRange sets the y range. Fit pressed: a tight fit, then frozen.
-// Frozen: unchanged. Dynamic: the range is fitted with headroom and then
-// held; it is refitted when the visible data overflows it, when the data
-// has used less than a quarter of the height for 10 s, and when the time
-// view changes (span, time zoom or pan, back to live).
-func (graph *Graph) updateValueRange(now time.Time, data GraphData, first, last int) {
-	low, high, found := dataExtent(data, first, last)
-	if graph.fitRequested {
-		graph.yLow, graph.yHigh = paddedRange(low, high, found, fitButtonHeadroom)
-		graph.YFrozen, graph.fitRequested = true, false
-		return
-	}
-	if graph.YFrozen && graph.yHigh > graph.yLow {
-		return
-	}
-
+// updateValueRanges sets the fA axis (light detector shown) and the Hz axis
+// (S9705 shown, with data) for the visible samples, both by the one y mode:
+// Fit fits both once and freezes, frozen holds both, dynamic fits and holds
+// each (dynamicAxis.update).
+func (graph *Graph) updateValueRanges(now time.Time, data GraphData, first, last int) {
 	view := viewKey{follow: graph.Follow, span: data.SpanSeconds}
 	if !graph.Follow {
 		view.start, view.end = graph.viewStart, graph.viewEnd
 	}
-	refit := graph.refitNeeded || graph.yHigh <= graph.yLow || view != graph.lastView
-	graph.lastView = view
-	if found && (low < graph.yLow || high > graph.yHigh) {
-		refit = true
+	fit := graph.fitRequested
+	if data.ShowDetector {
+		low, high, found := dataExtent(data, first, last)
+		graph.values.update(now, low, high, found, view, fit, graph.YFrozen)
 	}
-
-	// Under-use counts only while it lasts without a break
-	if found && high-low < underusedShare*(graph.yHigh-graph.yLow) {
-		if graph.underusedFrom.IsZero() {
-			graph.underusedFrom = now
-		} else if now.Sub(graph.underusedFrom) >= underusedTime {
-			refit = true
-		}
-	} else {
-		graph.underusedFrom = time.Time{}
+	if data.ShowS9705 && data.HasS9705 {
+		low, high, found := seriesExtent(data.S9705Hz, first, last)
+		graph.hz.update(now, low, high, found, view, fit, graph.YFrozen)
 	}
-
-	if refit {
-		graph.yLow, graph.yHigh = paddedRange(low, high, found, dynamicHeadroom)
-		graph.refitNeeded, graph.underusedFrom = false, time.Time{}
+	if fit {
+		graph.YFrozen, graph.fitRequested = true, false
 	}
 }
 

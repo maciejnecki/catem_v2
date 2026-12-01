@@ -382,7 +382,7 @@ func (application *App) recordFromLiveView(testName string) bool {
 func (application *App) resetView() {
 	application.processor = Processor{}
 	application.graph.Follow = true
-	application.graph.refitNeeded = true
+	application.graph.RefitY()
 	widgets := application.widgets
 	widgets.resultsShown, widgets.resultRows = 0, nil
 	widgets.resultsList.Position = layout.Position{}

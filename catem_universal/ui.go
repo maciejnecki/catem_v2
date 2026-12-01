@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"time"
 
 	"gioui.org/f32"
@@ -637,7 +638,7 @@ func (application *App) layoutToolbar(gtx C) D {
 		application.diagnosticsTime = time.Time{}
 	}
 
-	// Y axis: the radio buttons follow the graph, which Shift+wheel / Shift+drag also freeze
+	// Y axis: the radio buttons follow the graph, which Shift+wheel / Shift+drag (and Shift+Cmd+wheel) also freeze
 	if widgets.yMode.Update(gtx) {
 		if widgets.yMode.Value == "frozen" {
 			graph.FreezeY()
@@ -887,6 +888,15 @@ func (application *App) layoutReading(gtx C) D {
 	})
 }
 
+// shortcutKeyName is the key Gio's shortcut modifier stands for: Cmd on the
+// Mac, Ctrl elsewhere.
+func shortcutKeyName() string {
+	if runtime.GOOS == "darwin" {
+		return "Cmd"
+	}
+	return "Ctrl"
+}
+
 // monospaceTypeface is the bundled Go Mono font: every digit has the same
 // width, so changing numbers do not shift.
 const monospaceTypeface = "Go Mono"
@@ -941,7 +951,8 @@ func (application *App) layoutViewStats(gtx C) D {
 					layout.Flexed(1, application.cellText(counts, colourMuted, text.Start, "")),
 					layout.Rigid(minMaxToggle.Layout),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
-					layout.Rigid(application.cellText("Shift + wheel / drag: Y", colourMuted, text.End, "")),
+					layout.Rigid(application.cellText("Shift + wheel / drag: fA · Shift + "+shortcutKeyName()+
+						" + wheel: Hz", colourMuted, text.End, "")),
 				)
 			})
 		}),
