@@ -80,7 +80,7 @@ type controls struct {
 	dialogStart, dialogCancel                   widget.Clickable
 	dialogOpen, dialogFocus                     bool
 	dialogScrim                                 int
-	simulate, simulateInsert                    widget.Clickable
+	simulate, simulateInsert, bluetooth         widget.Clickable
 	flagText                                    widget.Editor
 	flagButton                                  widget.Clickable
 }
@@ -293,6 +293,9 @@ func (application *App) layoutHeader(gtx C) D {
 	session := &application.session
 	connection := "Searching for the sensor (USB) ..."
 	connectionColour := colourWarning
+	if application.bluetooth {
+		connection = "Searching for a CATEM board over Bluetooth ..."
+	}
 	if application.connected {
 		connection = fmt.Sprintf("Sensor on %s · %s", application.port, application.picoState)
 		if application.picoVersion != "" {
@@ -339,6 +342,9 @@ func (application *App) layoutHeader(gtx C) D {
 	if application.widgets.simulate.Clicked(gtx) {
 		application.toggleSimulation()
 	}
+	if application.widgets.bluetooth.Clicked(gtx) {
+		application.toggleBluetooth()
+	}
 	if application.widgets.simulateInsert.Clicked(gtx) && application.simulating {
 		application.pico.Send("insert")
 	}
@@ -372,6 +378,7 @@ func (application *App) layoutHeader(gtx C) D {
 			}),
 			layout.Rigid(application.layoutOpenTraceButton),
 			layout.Rigid(application.layoutCheckADCButton),
+			layout.Rigid(application.layoutBluetoothButton),
 			layout.Rigid(application.layoutSimulationButtons),
 			layout.Rigid(application.layoutLiveViewButton),
 			layout.Rigid(func(gtx C) D {
@@ -427,11 +434,26 @@ func (application *App) layoutLiveViewButton(gtx C) D {
 	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
 }
 
-// layoutSimulationButtons: "Simulate" while no Pico is connected; while
-// simulating, "Simulate insert" and "End simulation".
+// layoutBluetoothButton: "Bluetooth" while no sensor is on USB and nothing
+// is simulated; "End Bluetooth" while the Bluetooth link is on.
+func (application *App) layoutBluetoothButton(gtx C) D {
+	if application.simulating || (application.connected && !application.bluetooth) {
+		return D{}
+	}
+	caption := "Bluetooth"
+	if application.bluetooth {
+		caption = "End Bluetooth"
+	}
+	button := material.Button(application.theme, &application.widgets.bluetooth, caption)
+	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
+}
+
+// layoutSimulationButtons: "Simulate" while no sensor is connected and
+// Bluetooth is off; while simulating, "Simulate insert" and "End
+// simulation".
 func (application *App) layoutSimulationButtons(gtx C) D {
 	widgets := application.widgets
-	if !application.simulating && application.connected {
+	if !application.simulating && (application.connected || application.bluetooth) {
 		return D{}
 	}
 	caption := "Simulate"
