@@ -1,6 +1,7 @@
 // CATEM ESP32-C6 firmware: streams every ADS1220 conversion of the light
 // detector to catem_universal, which does all processing and recording, with
-// the mainboard's MAX31865 RTD temperature every 10 s. The host connects by
+// the mainboard's MAX31865 RTD temperature every 10 s and the S9705 light-to-
+// frequency converter's edge count with every conversion. The host connects by
 // the native USB port or Bluetooth LE (link.h). Port of
 // apps/catem_pico/main.c.
 //
@@ -9,13 +10,16 @@
 //   cont    -> @temp,<C>, then streaming; @err,adc,<regs> if the ADC setup fails
 //   stop    ends streaming
 //   check   -> @check,<reset regs>,<config regs>,PASS|FAIL,temp,samples,
-//              timeouts,dt_min_ms,dt_max_ms,mean_code,sd_code,rtd_C,rtd_fault
+//              timeouts,dt_min_ms,dt_max_ms,mean_code,sd_code,rtd_C,rtd_fault,
+//              s9705_hz (S9705 edges over the 20 conversions)
 // Errors: @err,busy,<state> (cont or check while streaming), @err,unknown,
 // @err,long (a line over 95 characters, discarded whole).
 //
 // While streaming:
 //   @rtd,n,temp_C,fault        every RTD_EVERY_SAMPLES, before the @v of sample n;
 //                              fault is the MAX31865 status in hex, 00 = none
+//   @f,n,count                 every conversion, before its @v: S9705 rising edges
+//                              since cont, a 32-bit total that wraps (s9705.h)
 //   @v,n,code,flag             every conversion; flag - normal, T DRDY timeout, G gap
 //   @s,gaps,timeouts,dropped   once per second
 //
@@ -34,6 +38,7 @@
 #include "freertos/task.h"
 #include "link.h"
 #include "max31865.h"
+#include "s9705.h"
 #include "spi_bus.h"
 
 #define VERSION       "2.0.0"
@@ -91,9 +96,11 @@ static bool adc_start(void) {
     return false;
 }
 
-// Starts streaming with fresh counters; the board temperature goes first.
+// Starts streaming with fresh counters (the S9705 count too); the board
+// temperature goes first.
 static void cmd_cont(void) {
     if(!adc_start()) return;
+    s9705_clear();
     sample_count = 0;
     gaps = 0;
     timeouts = 0;
@@ -111,7 +118,8 @@ static void cmd_stop(void) {
 
 // Self-test: ADC register readback after a reset and after the setup, the
 // board temperature, then CHECK_SAMPLES conversions for timeouts, spacing
-// and noise; then one RTD reading. The ADC is powered down afterwards.
+// and noise, with the S9705 frequency over them; then one RTD reading. The
+// ADC is powered down afterwards.
 static void cmd_check(void) {
     uint8_t reset_regs[4], setup_regs[4];
     ads1220_reset_readback(reset_regs);
@@ -121,6 +129,8 @@ static void cmd_check(void) {
     int check_timeouts = 0;
     uint32_t spacing_min_ms = UINT32_MAX, spacing_max_ms = 0, previous_us = 0;
     double sum = 0, sum_squares = 0;
+    uint32_t edges_start = s9705_count();
+    int64_t edges_start_us = esp_timer_get_time();
     for(int index = 0; index < CHECK_SAMPLES; index++) {
         int32_t code;
         if(!ads1220_read_sample(&code)) check_timeouts++;
@@ -134,6 +144,8 @@ static void cmd_check(void) {
         sum += code;
         sum_squares += (double)code * code;
     }
+    uint32_t edges = s9705_count() - edges_start;
+    double edges_seconds = (double)(esp_timer_get_time() - edges_start_us) / 1e6;
     ads1220_powerdown();
 
     uint8_t rtd_fault;
@@ -142,7 +154,7 @@ static void cmd_check(void) {
     double mean = sum / CHECK_SAMPLES;
     double variance = sum_squares / CHECK_SAMPLES - mean * mean;
     reply(
-        "@check,%02X %02X %02X %02X,%02X %02X %02X %02X,%s,%.2f,%d,%d,%lu,%lu,%.1f,%.1f,%.2f,%02X",
+        "@check,%02X %02X %02X %02X,%02X %02X %02X %02X,%s,%.2f,%d,%d,%lu,%lu,%.1f,%.1f,%.2f,%02X,%.2f",
         reset_regs[0], reset_regs[1], reset_regs[2], reset_regs[3],
         setup_regs[0], setup_regs[1], setup_regs[2], setup_regs[3],
         setup_ok ? "PASS" : "FAIL",
@@ -154,7 +166,8 @@ static void cmd_check(void) {
         mean,
         variance > 0 ? sqrt(variance) : (double)0,
         (double)rtd_temp,
-        rtd_fault);
+        rtd_fault,
+        edges / edges_seconds);
 }
 
 // Runs one command line.
@@ -207,12 +220,14 @@ static void poll_commands(void) {
 // (the data is read anyway), 'G' if it came more than GAP_MS after the
 // previous one. A timeout is usually late as well; it is flagged 'T' only.
 // Every RTD_EVERY_SAMPLES the RTD is read right after the conversion, while
-// the ADC is deselected, and sent ahead of it. The counters follow once per
+// the ADC is deselected, and sent ahead of it. The S9705 count is taken with
+// each conversion and sent just before it. The counters follow once per
 // second.
 static void sample_step(void) {
     int32_t code;
     bool ready = ads1220_read_sample(&code);
     uint32_t sample_ms = now_ms();
+    uint32_t edges = s9705_count();
 
     char flag = '-';
     if(!ready) {
@@ -230,6 +245,7 @@ static void sample_step(void) {
         reply("@rtd,%lu,%.2f,%02X", (unsigned long)sample_count, (double)rtd_temp, rtd_fault);
     }
 
+    reply("@f,%lu,%lu", (unsigned long)sample_count, (unsigned long)edges);
     reply("@v,%lu,%ld,%c", (unsigned long)sample_count, (long)code, flag);
     sample_count++;
     if(sample_count % SAMPLES_PER_S == 0)
@@ -242,6 +258,7 @@ void app_main(void) {
     // Both chips deselected first; the RTD bias stays on from here on
     spi_bus_init();
     max31865_start();
+    s9705_init();
     ads1220_powerdown();
 
     // Commands, then one conversion while streaming
