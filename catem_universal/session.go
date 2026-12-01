@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -28,6 +29,7 @@ type TimedResult struct {
 	Missing       int
 	MeanProcessed float64
 	SdProcessed   float64
+	S9705Hz       float64
 	Processing    string
 	Note          string
 }
@@ -44,7 +46,9 @@ type UserFlag struct {
 // flags and the timed averages with their CSV. TestName is part of both file
 // names. OpenedPath is set when the session is a saved raw CSV opened for
 // review rather than an acquisition. RTD is the latest mainboard RTD reading
-// as shown on screen (ESP32-C6 only; empty without one).
+// as shown on screen (ESP32-C6 only; empty without one). S9705 holds the
+// S9705 edge count at every sample, counted from the session start (NaN =
+// none; ESP32-C6 only).
 type Session struct {
 	Active     bool
 	StartTime  time.Time
@@ -62,10 +66,15 @@ type Session struct {
 	Flags      []UserFlag
 	OpenedPath string
 	RTD        string
+	S9705      []float64
 
 	directory      string
 	pendingFlags   []string
 	pendingRTD     string
+	pendingCount   *s9705Reading
+	countTotal     uint64
+	lastCount      uint32
+	haveCount      bool
 	indexOffset    int64
 	rebase         bool
 	lastSampleWall time.Time
@@ -142,7 +151,7 @@ func (session *Session) Start(directory, testName string) error {
 	session.rawFile, session.RawName = file, name
 	session.rawWriter = bufio.NewWriter(file)
 	fmt.Fprintf(session.rawWriter, "# CATEM universal raw stream\n# start,%s\n# test,%s\n# fa_per_code,%.9f\n"+
-		"n,t_s,code,fA,adc_flag,rtd_C,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
+		"n,t_s,code,fA,adc_flag,rtd_C,s9705_count,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
 	session.Active = true
 	return nil
 }
@@ -218,6 +227,58 @@ func (session *Session) SetRTD(temp float64, fault string) {
 	session.pendingRTD = value
 }
 
+// s9705Reading is an S9705 count waiting for the sample it belongs to.
+type s9705Reading struct {
+	sample uint64
+	count  uint32
+}
+
+// SetS9705Count takes the S9705 edge count the ESP32-C6 sends just before
+// sample n: it goes in that sample's s9705_count cell and into S9705.
+func (session *Session) SetS9705Count(sample uint64, count uint32) {
+	session.pendingCount = &s9705Reading{sample: sample, count: count}
+}
+
+// takeS9705Count returns the cell text and the count from the session start
+// for sample n, from the pending reading if it is for n; else "" and NaN.
+// The board's 32-bit count is added up modulo 2^32, so its wrap does not
+// show; after a restart of the stream the total continues from where it was.
+func (session *Session) takeS9705Count(sample uint64, restarted bool) (string, float64) {
+	pending := session.pendingCount
+	session.pendingCount = nil
+	if restarted {
+		session.haveCount = false
+	}
+	if pending == nil || pending.sample != sample {
+		return "", math.NaN()
+	}
+	if session.haveCount {
+		session.countTotal += uint64(pending.count - session.lastCount)
+	}
+	session.lastCount, session.haveCount = pending.count, true
+	return strconv.FormatUint(uint64(pending.count), 10), float64(session.countTotal)
+}
+
+// S9705Hz is the S9705 frequency between samples from and to: the edges
+// between the first and the last count in that range over the time between
+// them; NaN with fewer than two counts.
+func (session *Session) S9705Hz(from, to int) float64 {
+	from, to = max(from, 0), min(to, len(session.S9705)-1)
+	first, last := -1, -1
+	for index := from; index <= to; index++ {
+		if !math.IsNaN(session.S9705[index]) {
+			if first < 0 {
+				first = index
+			}
+			last = index
+		}
+	}
+	if first < 0 || last == first {
+		return math.NaN()
+	}
+	return (session.S9705[last] - session.S9705[first]) / (float64(last-first) / samplesPerSecond)
+}
+
 // AddSample stores conversion n from the Pico. When the Pico restarted
 // streaming (n back near 0) the session index continues after the wall-clock
 // time that passed, so the time axis stays true. adcFlag ("-", "T" DRDY
@@ -229,7 +290,8 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 		session.indexOffset, session.rebase = -int64(sample), false
 	}
 	index := int64(sample) + session.indexOffset
-	if index < int64(len(session.Raw)) {
+	restarted := index < int64(len(session.Raw))
+	if restarted {
 		skipped := int64(0)
 		if !session.lastSampleWall.IsZero() {
 			skipped = max(0, int64(now.Sub(session.lastSampleWall).Seconds()*samplesPerSecond+0.5)-1)
@@ -240,9 +302,12 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 	session.lastSampleWall = now
 	for int64(len(session.Raw)) < index {
 		session.Raw = append(session.Raw, math.NaN())
+		session.S9705 = append(session.S9705, math.NaN())
 	}
 	femtoamps := float64(code) * femtoampsPerCode
 	session.Raw = append(session.Raw, femtoamps)
+	countField, count := session.takeS9705Count(sample, restarted)
+	session.S9705 = append(session.S9705, count)
 
 	// The first sample after one or more flags carries their text
 	flagField := ""
@@ -253,8 +318,8 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 		flagField = csvText(flagText)
 	}
 	if session.rawWriter != nil {
-		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f,%s,%s,%s\n", index, float64(index)/samplesPerSecond, code,
-			femtoamps, adcFlag, session.pendingRTD, flagField)
+		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f,%s,%s,%s,%s\n", index, float64(index)/samplesPerSecond,
+			code, femtoamps, adcFlag, session.pendingRTD, countField, flagField)
 		if now.Sub(session.lastFlush) >= time.Second {
 			session.writeFailure(session.rawWriter.Flush())
 			session.lastFlush = now
@@ -315,6 +380,7 @@ func (session *Session) UpdateTimed(processor *Processor, settings ProcessingSet
 	pending.MeanKept, pending.SdKept, count = meanAndSd(result.kept[pending.StartIndex:window])
 	pending.Used = count
 	pending.MeanProcessed, pending.SdProcessed, _ = meanAndSd(result.processed[pending.StartIndex:window])
+	pending.S9705Hz = session.S9705Hz(pending.StartIndex-1, window-1)
 	pending.Processing = settings.describe()
 	session.Timed = append(session.Timed, *pending)
 	session.Pending = nil
@@ -384,7 +450,7 @@ func (session *Session) writeTimedHeader(file *os.File) error {
 		"# temp_start_C,%s\n# fa_per_code,%.9f\n%s"+
 		"# kept = raw samples left after rejection; processed = after the whole processing chain\n"+
 		"number,start,start_s,len_s,mean_kept_fA,sd_kept_fA,used,rejected,missing,"+
-		"mean_processed_fA,sd_processed_fA,processing,note\n",
+		"mean_processed_fA,sd_processed_fA,s9705_hz,processing,note\n",
 		session.StartTime.Format("2006-01-02 15:04:05"), session.TestName, session.RawName,
 		csvNumber(session.TempC, 2), femtoampsPerCode, comments)
 	return err
@@ -399,11 +465,11 @@ func (session *Session) AddTimedComment(comment string) {
 
 // writeTimedRow writes one result line.
 func writeTimedRow(file *os.File, result TimedResult) error {
-	_, err := fmt.Fprintf(file, "%d,%s,%.2f,%g,%s,%s,%d,%d,%d,%s,%s,%s,%s\n",
+	_, err := fmt.Fprintf(file, "%d,%s,%.2f,%g,%s,%s,%d,%d,%d,%s,%s,%s,%s,%s\n",
 		result.Number, result.StartClock, float64(result.StartIndex)/samplesPerSecond, result.LengthSeconds,
 		csvNumber(result.MeanKept, 4), csvNumber(result.SdKept, 4), result.Used, result.Rejected, result.Missing,
-		csvNumber(result.MeanProcessed, 4), csvNumber(result.SdProcessed, 4), csvText(result.Processing),
-		csvText(result.Note))
+		csvNumber(result.MeanProcessed, 4), csvNumber(result.SdProcessed, 4), csvNumber(result.S9705Hz, 4),
+		csvText(result.Processing), csvText(result.Note))
 	return err
 }
 

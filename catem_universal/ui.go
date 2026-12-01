@@ -88,6 +88,10 @@ type controls struct {
 	flagButton                                  widget.Clickable
 }
 
+// s9705DisplaySamples is the status line's S9705 window: 10 s, so 2-10 Hz
+// shows to ±0.1 Hz.
+const s9705DisplaySamples = 10 * samplesPerSecond
+
 // Tabs of the right column.
 const (
 	panelTabFilters     = "filters"
@@ -333,6 +337,9 @@ func (application *App) layoutHeader(gtx C) D {
 		}
 		if session.RTD != "" {
 			details += " · mainboard RTD " + session.RTD
+		}
+		if hz := session.S9705Hz(len(session.S9705)-1-s9705DisplaySamples, len(session.S9705)-1); !math.IsNaN(hz) {
+			details += fmt.Sprintf(" · S9705 %.2f Hz", hz)
 		}
 		if session.OpenedPath == "" {
 			details += fmt.Sprintf(" · gaps %d · timeouts %d · dropped %d", session.Gaps, session.Timeouts,

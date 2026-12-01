@@ -22,8 +22,9 @@ import (
 var sensorVendorIDs = []string{"2E8A", "303A"}
 
 // PicoEvent is one thing heard from the Pico link. Kind is "connected",
-// "disconnected", "state", "temp", "rtd", "sample", "status", "check" or
-// "error". Flag is the sample's ADC flag: "-" normal, "T" DRDY timeout, "G"
+// "disconnected", "state", "temp", "rtd", "count", "sample", "status",
+// "check" or "error". A "count" event (ESP32-C6 only) has the S9705 edge
+// count in Count for the sample in Sample. Flag is the sample's ADC flag: "-" normal, "T" DRDY timeout, "G"
 // gap. An "rtd" event (ESP32-C6 mainboard only) has the temperature in Temp,
 // the sample it precedes in Sample and the MAX31865 fault status (hex, "00"
 // none) in Text.
@@ -36,6 +37,7 @@ type PicoEvent struct {
 	Sample   uint64
 	Code     int64
 	Flag     string
+	Count    uint32
 	Gaps     uint64
 	Timeouts uint64
 	Dropped  uint64
@@ -318,6 +320,16 @@ func parseLine(line string) (PicoEvent, bool) {
 		return PicoEvent{Kind: "status", Gaps: gaps, Timeouts: timeouts, Dropped: dropped}, true
 	case "@check":
 		return parseCheck(fields)
+	case "@f":
+		if len(fields) != 3 {
+			return PicoEvent{}, false
+		}
+		sample, errSample := strconv.ParseUint(fields[1], 10, 64)
+		count, errCount := strconv.ParseUint(fields[2], 10, 32)
+		if errSample != nil || errCount != nil {
+			return PicoEvent{}, false
+		}
+		return PicoEvent{Kind: "count", Sample: sample, Count: uint32(count)}, true
 	case "@rtd":
 		if len(fields) != 4 {
 			return PicoEvent{}, false
@@ -359,16 +371,17 @@ func parseState(line string) PicoEvent {
 // parseCheck turns the fields of an @check reply (reset registers, setup
 // registers, PASS or FAIL, temperature, samples, timeouts, spacing min and
 // max in ms, mean and sd in codes; from the ESP32-C6 also the RTD
-// temperature and fault status) into one line of text for the window.
+// temperature and fault status and the S9705 frequency) into one line of
+// text for the window.
 func parseCheck(fields []string) (PicoEvent, bool) {
-	if len(fields) != 11 && len(fields) != 13 {
+	if len(fields) != 11 && len(fields) != 14 {
 		return PicoEvent{}, false
 	}
 	text := fmt.Sprintf("ADC check %s · regs %s (after reset %s) · %s °C · %s samples, %s timeouts, "+
 		"dt %s–%s ms · mean %s, sd %s codes", fields[3], fields[2], fields[1], fields[4], fields[5], fields[6],
 		fields[7], fields[8], fields[9], fields[10])
-	if len(fields) == 13 {
-		text += " · mainboard RTD " + rtdText(fields[11], fields[12])
+	if len(fields) == 14 {
+		text += " · mainboard RTD " + rtdText(fields[11], fields[12]) + " · S9705 " + fields[13] + " Hz"
 	}
 	return PicoEvent{Kind: "check", Text: text}, true
 }
