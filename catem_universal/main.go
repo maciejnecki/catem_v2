@@ -48,11 +48,12 @@ type App struct {
 	picoVersion string
 	message     string
 
-	session   Session
-	processor Processor
-	graph     Graph
-	stability Stability
-	auto      *AutoRun
+	session    Session
+	processor  Processor
+	graph      Graph
+	s9705Trace s9705Trace
+	stability  Stability
+	auto       *AutoRun
 
 	toolbarHeight   int
 	showDiagnostics bool

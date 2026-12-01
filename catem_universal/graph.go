@@ -36,9 +36,12 @@ var (
 	colourCursor      = color.NRGBA{R: 60, G: 66, B: 80, A: 140}
 	colourReadoutBack = color.NRGBA{R: 255, G: 255, B: 255, A: 235}
 	colourFlag        = color.NRGBA{R: 130, G: 60, B: 170, A: 255}
+	colourS9705       = color.NRGBA{R: 0, G: 145, B: 155, A: 255}
 )
 
 // GraphData is what the graph draws; every series is indexed by session sample.
+// S9705Hz is the S9705 frequency (HasS9705: it has values); ShowDetector and
+// ShowS9705 turn each sensor's drawing on or off as a whole.
 type GraphData struct {
 	Raw             []float64
 	Kept            []float64
@@ -56,6 +59,10 @@ type GraphData struct {
 	ShowBaseline    bool
 	ShowTimed       bool
 	ShowMinMax      bool
+	S9705Hz         []float64
+	HasS9705        bool
+	ShowDetector    bool
+	ShowS9705       bool
 }
 
 // Graph is the zoomable, pannable time plot. While Follow is set it shows the
@@ -168,10 +175,17 @@ func (area plotArea) secondsAt(x float32) float64 {
 	return area.timeStart + fraction*(area.timeEnd-area.timeStart)
 }
 
-// Layout handles the mouse and draws the graph into the whole space given.
+// Layout handles the mouse and draws the graph into the whole space given:
+// the light detector in fA on the left axis, the S9705 in Hz on the right
+// axis (always fitted to the visible data), either one hidden by its toggle.
 func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data GraphData) layout.Dimensions {
 	size := gtx.Constraints.Max
-	area := plotArea{rect: image.Rect(gtx.Dp(84), gtx.Dp(14), size.X-gtx.Dp(18), size.Y-gtx.Dp(34))}
+	showHz := data.ShowS9705 && data.HasS9705
+	rightMargin := gtx.Dp(18)
+	if showHz {
+		rightMargin = gtx.Dp(76)
+	}
+	area := plotArea{rect: image.Rect(gtx.Dp(84), gtx.Dp(14), size.X-rightMargin, size.Y-gtx.Dp(34))}
 	if area.rect.Dx() < 20 || area.rect.Dy() < 20 {
 		return layout.Dimensions{Size: size}
 	}
@@ -182,17 +196,27 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	graph.handlePointer(gtx, area, totalSeconds)
 	area.timeStart, area.timeEnd = graph.viewStart, graph.viewEnd
 
-	// Visible samples and the y range for them
+	// Visible samples and the y ranges for them
 	first, last := graph.VisibleRange(len(data.Raw))
-	graph.updateValueRange(gtx.Now, data, first, last)
+	if data.ShowDetector {
+		graph.updateValueRange(gtx.Now, data, first, last)
+	}
 	area.valueLow, area.valueHigh = graph.yLow, graph.yHigh
+	hzArea := area
+	if showHz {
+		low, high, found := seriesExtent(data.S9705Hz, first, last)
+		hzArea.valueLow, hzArea.valueHigh = paddedRange(low, high, found, fitButtonHeadroom)
+	}
 
 	paint.FillShape(gtx.Ops, colourBackground, clip.Rect{Max: size}.Op())
-	graph.drawGrid(gtx, theme, area)
+	graph.drawGrid(gtx, theme, area, data.ShowDetector)
+	if showHz {
+		drawHzAxis(gtx, theme, hzArea, !data.ShowDetector)
+	}
 
 	// Everything inside the plot is clipped to it
 	plotClip := clip.Rect(area.rect).Push(gtx.Ops)
-	if data.ProvisionalFrom < len(data.Raw) {
+	if data.ShowDetector && data.ProvisionalFrom < len(data.Raw) {
 		left := area.x(float64(data.ProvisionalFrom) / samplesPerSecond)
 		fillRect(gtx, f32.Pt(left, float32(area.rect.Min.Y)), f32.Pt(float32(area.rect.Max.X), float32(area.rect.Max.Y)),
 			colourProvisional)
@@ -200,6 +224,26 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	if data.ShowTimed {
 		drawTimedBands(gtx, theme, area, data)
 	}
+	if data.ShowDetector {
+		graph.drawDetector(gtx, theme, area, data, first, last)
+	}
+	if showHz {
+		strokeSeries(gtx, hzArea, data.S9705Hz, first, last, colourS9705, 1.5)
+	}
+	drawFlags(gtx, theme, area, data.Flags)
+	plotClip.Pop()
+
+	strokeRectangle(gtx, area.rect, colourBorder)
+	if graph.hovering && image.Pt(int(graph.hoverX), int(graph.hoverY)).In(area.rect) {
+		graph.drawReadout(gtx, theme, area, data)
+	}
+	return layout.Dimensions{Size: size}
+}
+
+// drawDetector draws the light detector's traces in fA, each as toggled:
+// raw, baseline, processed, rejected marks, min/max lines, timed means.
+func (graph *Graph) drawDetector(gtx layout.Context, theme *material.Theme, area plotArea, data GraphData,
+	first, last int) {
 	if data.ShowRaw {
 		strokeSeries(gtx, area, data.Kept, first, last, colourRaw, 1)
 	}
@@ -221,14 +265,6 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	if data.ShowTimed {
 		drawTimedMeans(gtx, theme, area, data)
 	}
-	drawFlags(gtx, theme, area, data.Flags)
-	plotClip.Pop()
-
-	strokeRectangle(gtx, area.rect, colourBorder)
-	if graph.hovering && image.Pt(int(graph.hoverX), int(graph.hoverY)).In(area.rect) {
-		graph.drawReadout(gtx, theme, area, data)
-	}
-	return layout.Dimensions{Size: size}
 }
 
 // VisibleRange is the sample range [first, last) the view shows out of
@@ -485,18 +521,21 @@ func niceTimeStep(span float64, count int) float64 {
 	return niceStep(span, count)
 }
 
-// drawGrid draws the grid lines and the axis labels.
-func (graph *Graph) drawGrid(gtx layout.Context, theme *material.Theme, area plotArea) {
-	valueStep := niceStep(area.valueHigh-area.valueLow, max(area.rect.Dy()/gtx.Dp(46), 2))
-	decimals := max(0, int(-math.Floor(math.Log10(valueStep))))
-	for value := math.Ceil(area.valueLow/valueStep) * valueStep; value <= area.valueHigh; value += valueStep {
-		row := area.y(value)
-		fillRect(gtx, f32.Pt(float32(area.rect.Min.X), row), f32.Pt(float32(area.rect.Max.X), row+1), colourGrid)
-		drawText(gtx, theme, formatFemtoamps(value, decimals), float32(area.rect.Min.X-gtx.Dp(8)), row, 1, 0.5,
-			colourAxisText, 12)
+// drawGrid draws the time grid and labels, and with showValues the fA grid
+// lines and labels on the left.
+func (graph *Graph) drawGrid(gtx layout.Context, theme *material.Theme, area plotArea, showValues bool) {
+	if showValues {
+		valueStep := niceStep(area.valueHigh-area.valueLow, max(area.rect.Dy()/gtx.Dp(46), 2))
+		decimals := max(0, int(-math.Floor(math.Log10(valueStep))))
+		for value := math.Ceil(area.valueLow/valueStep) * valueStep; value <= area.valueHigh; value += valueStep {
+			row := area.y(value)
+			fillRect(gtx, f32.Pt(float32(area.rect.Min.X), row), f32.Pt(float32(area.rect.Max.X), row+1), colourGrid)
+			drawText(gtx, theme, formatFemtoamps(value, decimals), float32(area.rect.Min.X-gtx.Dp(8)), row, 1, 0.5,
+				colourAxisText, 12)
+		}
+		drawText(gtx, theme, "fA", float32(area.rect.Min.X+gtx.Dp(4)), float32(area.rect.Min.Y)-float32(gtx.Dp(1)), 0,
+			1, colourAxisText, 11)
 	}
-	drawText(gtx, theme, "fA", float32(area.rect.Min.X+gtx.Dp(4)), float32(area.rect.Min.Y)-float32(gtx.Dp(1)), 0, 1,
-		colourAxisText, 11)
 
 	timeStep := niceTimeStep(area.timeEnd-area.timeStart, max(area.rect.Dx()/gtx.Dp(90), 2))
 	for seconds := math.Ceil(area.timeStart/timeStep) * timeStep; seconds <= area.timeEnd; seconds += timeStep {
@@ -505,6 +544,23 @@ func (graph *Graph) drawGrid(gtx layout.Context, theme *material.Theme, area plo
 		drawText(gtx, theme, formatClock(seconds, timeStep), column, float32(area.rect.Max.Y+gtx.Dp(6)), 0.5, 0,
 			colourAxisText, 12)
 	}
+}
+
+// drawHzAxis labels the S9705's Hz axis on the right in its colour, with
+// grid lines across the plot when gridLines is set (the fA axis is hidden).
+func drawHzAxis(gtx layout.Context, theme *material.Theme, area plotArea, gridLines bool) {
+	step := niceStep(area.valueHigh-area.valueLow, max(area.rect.Dy()/gtx.Dp(46), 2))
+	decimals := max(0, int(-math.Floor(math.Log10(step))))
+	for value := math.Ceil(area.valueLow/step) * step; value <= area.valueHigh; value += step {
+		row := area.y(value)
+		if gridLines {
+			fillRect(gtx, f32.Pt(float32(area.rect.Min.X), row), f32.Pt(float32(area.rect.Max.X), row+1), colourGrid)
+		}
+		drawText(gtx, theme, formatFemtoamps(value, decimals), float32(area.rect.Max.X+gtx.Dp(8)), row, 0, 0.5,
+			colourS9705, 12)
+	}
+	drawText(gtx, theme, "Hz", float32(area.rect.Max.X-gtx.Dp(4)), float32(area.rect.Min.Y)-float32(gtx.Dp(1)), 1, 1,
+		colourS9705, 11)
 }
 
 // strokeSeries draws a series as a line, broken at missing samples. With
@@ -692,12 +748,17 @@ func (graph *Graph) drawReadout(gtx layout.Context, theme *material.Theme, area 
 		return
 	}
 	lines := []string{"t " + formatClock(seconds, 0.05)}
-	lines = append(lines, "raw "+formatValue(data.Raw[index]))
-	if index < len(data.Processed) {
-		lines = append(lines, "processed "+formatValue(data.Processed[index]))
+	if data.ShowDetector {
+		lines = append(lines, "raw "+formatValue(data.Raw[index]))
+		if index < len(data.Processed) {
+			lines = append(lines, "processed "+formatValue(data.Processed[index]))
+		}
+		if index < len(data.Rejected) && data.Rejected[index] {
+			lines = append(lines, "rejected")
+		}
 	}
-	if index < len(data.Rejected) && data.Rejected[index] {
-		lines = append(lines, "rejected")
+	if data.ShowS9705 && index < len(data.S9705Hz) && !math.IsNaN(data.S9705Hz[index]) {
+		lines = append(lines, "S9705 "+formatFemtoamps(data.S9705Hz[index], 2)+" Hz")
 	}
 	text := strings.Join(lines, "\n")
 	x := graph.hoverX + float32(gtx.Dp(10))

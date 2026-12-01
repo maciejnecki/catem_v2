@@ -65,6 +65,8 @@ type controls struct {
 	alignment, rejectionMode                    widget.Enum
 	showRaw, showRejected, showProcessed        widget.Bool
 	showBaseline, showTimed, showMinMax         widget.Bool
+	showDetector, showS9705                     widget.Bool
+	s9705Gate                                   stepper
 	stageRows                                   []*stageRow
 	addStage                                    map[StageKind]*widget.Clickable
 	filterList, acquisitionList                 widget.List
@@ -118,6 +120,8 @@ func newControls(settings AppSettings) *controls {
 	widgets.showBaseline.Value = settings.ShowBaseline
 	widgets.showTimed.Value = settings.ShowTimed
 	widgets.showMinMax.Value = settings.ShowMinMax
+	widgets.showDetector.Value = settings.ShowDetector
+	widgets.showS9705.Value = settings.ShowS9705
 	widgets.autoMode.Value = timedModeManual
 	if settings.AutoMode {
 		widgets.autoMode.Value = timedModeAuto
@@ -532,6 +536,9 @@ func (application *App) layoutMain(gtx C) D {
 func (application *App) graphData() GraphData {
 	settings := application.settings
 	result := application.processor.result
+	session := &application.session
+	gate := secondsToSamples(settings.S9705GateSec)
+	s9705Hz := application.s9705Trace.update(session.S9705, gate, session.StartTime)
 	return GraphData{
 		Raw:             application.session.Raw,
 		Kept:            result.kept,
@@ -549,6 +556,10 @@ func (application *App) graphData() GraphData {
 		ShowBaseline:    settings.ShowBaseline,
 		ShowTimed:       settings.ShowTimed,
 		ShowMinMax:      settings.ShowMinMax,
+		S9705Hz:         s9705Hz,
+		HasS9705:        application.s9705Trace.found,
+		ShowDetector:    settings.ShowDetector,
+		ShowS9705:       settings.ShowS9705,
 	}
 }
 
@@ -563,7 +574,8 @@ func latestValue(values []float64) float64 {
 }
 
 // layoutToolbar: one compact row of the graph settings: view span, live and
-// diagnostics; the y axis mode with Fit; the trace toggles. On a narrow
+// diagnostics; the y axis mode with Fit; the trace toggles; the sensor
+// toggles (light detector, S9705) and the S9705 gate. On a narrow
 // window the row scrolls sideways rather than being cut off.
 func (application *App) layoutToolbar(gtx C) D {
 	settings := &application.settings
@@ -599,6 +611,7 @@ func (application *App) layoutToolbar(gtx C) D {
 		{&widgets.showRaw, &settings.ShowRaw}, {&widgets.showRejected, &settings.ShowRejected},
 		{&widgets.showProcessed, &settings.ShowProcessed}, {&widgets.showBaseline, &settings.ShowBaseline},
 		{&widgets.showTimed, &settings.ShowTimed}, {&widgets.showMinMax, &settings.ShowMinMax},
+		{&widgets.showDetector, &settings.ShowDetector}, {&widgets.showS9705, &settings.ShowS9705},
 	} {
 		if toggle.widget.Update(gtx) {
 			*toggle.value = toggle.widget.Value
@@ -655,6 +668,20 @@ func (application *App) layoutToolbar(gtx C) D {
 		material.CheckBox(application.theme, &widgets.showProcessed, "Proc").Layout,
 		material.CheckBox(application.theme, &widgets.showBaseline, "Base").Layout,
 		material.CheckBox(application.theme, &widgets.showTimed, "Timed").Layout,
+		application.divider,
+		material.CheckBox(application.theme, &widgets.showDetector, "Detector").Layout,
+		material.CheckBox(application.theme, &widgets.showS9705, "S9705").Layout,
+		gap,
+		func(gtx C) D {
+			gtx.Constraints.Max.X = gtx.Dp(190)
+			direction, dimensions := application.stepperRow(gtx, &widgets.s9705Gate, "Gate",
+				formatSpan(settings.S9705GateSec))
+			if direction != 0 {
+				settings.S9705GateSec = stepLadder(ladderGateSeconds, settings.S9705GateSec, direction)
+				application.settingsChanged()
+			}
+			return dimensions
+		},
 	}
 	return application.card(gtx, "", func(gtx C) D {
 		return widgets.toolbarList.Layout(gtx, len(items), func(gtx C, index int) D { return items[index](gtx) })
