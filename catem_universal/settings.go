@@ -21,6 +21,9 @@ type AppSettings struct {
 	ShowBaseline  bool               `json:"show_baseline"`
 	ShowTimed     bool               `json:"show_timed"`
 	ShowMinMax    bool               `json:"show_min_max"`
+	ShowDetector  bool               `json:"show_detector"`
+	ShowS9705     bool               `json:"show_s9705"`
+	S9705GateSec  float64            `json:"s9705_gate_s"`
 
 	AutoMode          bool    `json:"auto_mode"`
 	AutoSettleSeconds float64 `json:"auto_settle_s"`
@@ -33,7 +36,7 @@ type AppSettings struct {
 // average, 20 s timed averages, stable when the drift over the timed length
 // is below 1 noise sd, heatmap off with a 5 % CV flag, 2 min view; manual
 // timed averages, with automatic acquisition set to 3 reads, no settle time
-// and no break.
+// and no break; both sensors on the graph, the S9705 over a 10 s gate.
 func defaultSettings() AppSettings {
 	return AppSettings{
 		Processing: ProcessingSettings{
@@ -51,6 +54,9 @@ func defaultSettings() AppSettings {
 		ShowProcessed: true,
 		ShowTimed:     true,
 		ShowMinMax:    true,
+		ShowDetector:  true,
+		ShowS9705:     true,
+		S9705GateSec:  10,
 		AutoReads:     3,
 	}
 }
@@ -101,6 +107,7 @@ var (
 	ladderStabilityK    = []float64{0.1, 0.2, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10}
 	ladderTimedSeconds  = []float64{1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1200, 1800, 3600}
 	ladderSpanSeconds   = []float64{10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 0}
+	ladderGateSeconds   = []float64{1, 2, 5, 10, 20, 60}
 	ladderDelaySeconds  = []float64{0, 1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600}
 	ladderReadCount     = []float64{1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50}
 )

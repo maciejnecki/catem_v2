@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // S9705 counts land on the sample they belong to, add up across the
@@ -63,5 +64,59 @@ func TestS9705Counts(test *testing.T) {
 		if !strings.Contains(string(content), want) {
 			test.Fatalf("raw file lacks %q", want)
 		}
+	}
+}
+
+// Without the light detector (flag X) a sample is missing, its code and fA
+// cells are empty, and its S9705 count is still recorded.
+func TestNoDetectorSample(test *testing.T) {
+	directory := test.TempDir()
+	var session Session
+	if err := session.Start(directory, "x"); err != nil {
+		test.Fatal(err)
+	}
+	session.SetS9705Count(0, 1892)
+	session.AddSample(0, 0, "X")
+	session.Stop()
+	if !math.IsNaN(session.Raw[0]) || session.S9705[0] != 0 {
+		test.Fatalf("raw %v, S9705 %v; want NaN and a count", session.Raw[0], session.S9705[0])
+	}
+	content, err := os.ReadFile(filepath.Join(directory, session.RawName))
+	if err != nil {
+		test.Fatal(err)
+	}
+	if !strings.Contains(string(content), "\n0,0.00,,,X,,1892,\n") {
+		test.Fatalf("raw file lacks the X row:\n%s", content)
+	}
+}
+
+// The graph's frequency trace adds new samples on, agrees with computing
+// each point afresh, uses a shorter gate at the start, and starts again for
+// another gate.
+func TestS9705Trace(test *testing.T) {
+	counts := make([]float64, 0, 300)
+	var trace s9705Trace
+	start := time.Now()
+	for index := 0; index < 300; index++ {
+		counts = append(counts, float64(index*index))
+		if index == 7 {
+			counts[index] = math.NaN()
+		}
+		trace.update(counts, 20, start)
+	}
+	for index, value := range trace.values {
+		want := math.NaN()
+		if !math.IsNaN(counts[index]) {
+			want = s9705Frequency(counts, index-20, index)
+		}
+		if value != want && !(math.IsNaN(value) && math.IsNaN(want)) {
+			test.Fatalf("point %d is %v, want %v", index, value, want)
+		}
+	}
+	if !trace.found || !math.IsNaN(trace.values[0]) || math.IsNaN(trace.values[5]) {
+		test.Fatalf("start of trace %v, found %v", trace.values[:6], trace.found)
+	}
+	if values := trace.update(counts, 40, start); trace.gate != 40 || values[100] != s9705Frequency(counts, 60, 100) {
+		test.Fatal("the trace did not start again for the new gate")
 	}
 }

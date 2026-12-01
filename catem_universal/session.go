@@ -259,31 +259,18 @@ func (session *Session) takeS9705Count(sample uint64, restarted bool) (string, f
 	return strconv.FormatUint(uint64(pending.count), 10), float64(session.countTotal)
 }
 
-// S9705Hz is the S9705 frequency between samples from and to: the edges
-// between the first and the last count in that range over the time between
-// them; NaN with fewer than two counts.
+// S9705Hz is the session's S9705 frequency between samples from and to (see
+// s9705Frequency).
 func (session *Session) S9705Hz(from, to int) float64 {
-	from, to = max(from, 0), min(to, len(session.S9705)-1)
-	first, last := -1, -1
-	for index := from; index <= to; index++ {
-		if !math.IsNaN(session.S9705[index]) {
-			if first < 0 {
-				first = index
-			}
-			last = index
-		}
-	}
-	if first < 0 || last == first {
-		return math.NaN()
-	}
-	return (session.S9705[last] - session.S9705[first]) / (float64(last-first) / samplesPerSecond)
+	return s9705Frequency(session.S9705, from, to)
 }
 
 // AddSample stores conversion n from the Pico. When the Pico restarted
 // streaming (n back near 0) the session index continues after the wall-clock
 // time that passed, so the time axis stays true. adcFlag ("-", "T" DRDY
 // timeout or "G" gap, from the Pico) is only recorded in the raw file, as is
-// an RTD reading that arrived just before this sample.
+// an RTD reading that arrived just before this sample. "X" (no light
+// detector, ESP32-C6) makes the sample missing, with code and fA left empty.
 func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 	now := time.Now()
 	if session.rebase {
@@ -305,6 +292,10 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 		session.S9705 = append(session.S9705, math.NaN())
 	}
 	femtoamps := float64(code) * femtoampsPerCode
+	codeField, currentField := strconv.FormatInt(code, 10), fmt.Sprintf("%.4f", femtoamps)
+	if adcFlag == "X" {
+		femtoamps, codeField, currentField = math.NaN(), "", ""
+	}
 	session.Raw = append(session.Raw, femtoamps)
 	countField, count := session.takeS9705Count(sample, restarted)
 	session.S9705 = append(session.S9705, count)
@@ -318,8 +309,8 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 		flagField = csvText(flagText)
 	}
 	if session.rawWriter != nil {
-		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f,%s,%s,%s,%s\n", index, float64(index)/samplesPerSecond,
-			code, femtoamps, adcFlag, session.pendingRTD, countField, flagField)
+		fmt.Fprintf(session.rawWriter, "%d,%.2f,%s,%s,%s,%s,%s,%s\n", index, float64(index)/samplesPerSecond,
+			codeField, currentField, adcFlag, session.pendingRTD, countField, flagField)
 		if now.Sub(session.lastFlush) >= time.Second {
 			session.writeFailure(session.rawWriter.Flush())
 			session.lastFlush = now
