@@ -1,7 +1,8 @@
 // CATEM ESP32-C6 firmware: streams every ADS1220 conversion of the light
-// detector over the native USB port to catem_universal, which does all
-// processing and recording, with the mainboard's MAX31865 RTD temperature
-// every 10 s. Port of apps/catem_pico/main.c.
+// detector to catem_universal, which does all processing and recording, with
+// the mainboard's MAX31865 RTD temperature every 10 s. The host connects by
+// the native USB port or Bluetooth LE (link.h). Port of
+// apps/catem_pico/main.c.
 //
 // Commands (one per line):
 //   state   -> @state,<idle|cont>,<version>
@@ -18,8 +19,9 @@
 //   @v,n,code,flag             every conversion; flag - normal, T DRDY timeout, G gap
 //   @s,gaps,timeouts,dropped   once per second
 //
-// While streaming, a line is sent only if the USB buffer has room, so a slow
-// or absent host never delays a sample; lines not sent are counted as dropped.
+// While streaming, a line is sent only if the link has room for all of it, so
+// a slow or absent host never delays a sample; lines not sent are counted as
+// dropped.
 
 #include <math.h>
 #include <stdarg.h>
@@ -27,11 +29,10 @@
 #include <string.h>
 
 #include "ads1220.h"
-#include "driver/usb_serial_jtag.h"
-#include "esp_err.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "link.h"
 #include "max31865.h"
 #include "spi_bus.h"
 
@@ -50,10 +51,6 @@
 // Replies while idle give up after this if the host does not read
 #define SEND_TIMEOUT_MS 2000
 
-// USB buffers in bytes
-#define USB_TX_BUFFER 1024
-#define USB_RX_BUFFER 256
-
 typedef enum { StateIdle, StateCont } State;
 static const char* const state_names[] = {"idle", "cont"};
 
@@ -63,18 +60,6 @@ static uint32_t sample_count, gaps, timeouts, dropped, last_sample_ms;
 
 static uint32_t now_ms(void) {
     return (uint32_t)(esp_timer_get_time() / 1000);
-}
-
-// Sends the whole line now or nothing: the driver takes a line only if all
-// of it fits in its buffer.
-static bool send_now(const char* text, size_t length) {
-    return usb_serial_jtag_is_connected() && usb_serial_jtag_write_bytes(text, length, 0) == (int)length;
-}
-
-// Waits for room in the USB buffer, up to SEND_TIMEOUT_MS.
-static bool send_wait(const char* text, size_t length) {
-    return usb_serial_jtag_is_connected() &&
-           usb_serial_jtag_write_bytes(text, length, pdMS_TO_TICKS(SEND_TIMEOUT_MS)) == (int)length;
 }
 
 // Formats and sends one line. While streaming it never waits: a line that
@@ -91,9 +76,9 @@ static void reply(const char* format, ...) {
     line[length++] = '\n';
 
     if(state == StateCont) {
-        if(!send_now(line, (size_t)length)) dropped++;
+        if(!link_send_now(line, (size_t)length)) dropped++;
     } else {
-        send_wait(line, (size_t)length);
+        link_send_wait(line, (size_t)length, SEND_TIMEOUT_MS);
     }
 }
 
@@ -198,7 +183,7 @@ static void poll_commands(void) {
     static bool too_long;
     char received[64];
     int count;
-    while((count = usb_serial_jtag_read_bytes(received, sizeof(received), 0)) > 0) {
+    while((count = link_read(received, sizeof(received))) > 0) {
         for(int index = 0; index < count; index++) {
             char character = received[index];
             if(character == '\n' || character == '\r') {
@@ -252,8 +237,7 @@ static void sample_step(void) {
 }
 
 void app_main(void) {
-    usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = USB_TX_BUFFER, .rx_buffer_size = USB_RX_BUFFER};
-    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
+    link_init();
 
     // Both chips deselected first; the RTD bias stays on from here on
     spi_bus_init();
