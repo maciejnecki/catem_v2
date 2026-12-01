@@ -15,6 +15,14 @@ func TestParseLine(test *testing.T) {
 		{"@state,cont,2.0.0", PicoEvent{Kind: "state", State: "cont", Version: "2.0.0"}, true},
 		{"@temp,21.50", PicoEvent{Kind: "temp", Temp: 21.5}, true},
 		{"@err,long", PicoEvent{Kind: "error", Text: "@err,long"}, true},
+		{"@rtd,200,23.41,00", PicoEvent{Kind: "rtd", Sample: 200, Temp: 23.41, Text: "00"}, true},
+		{"@check,00 00 00 00,01 04 50 02,PASS,21.30,20,0,50,51,1234.5,3.2,23.41,00", PicoEvent{Kind: "check",
+			Text: "ADC check PASS · regs 01 04 50 02 (after reset 00 00 00 00) · 21.30 °C · 20 samples, " +
+				"0 timeouts, dt 50–51 ms · mean 1234.5, sd 3.2 codes · mainboard RTD 23.41 °C"}, true},
+		{"@check,00 00 00 00,01 04 50 02,PASS,21.30,20,0,50,51,1234.5,3.2,-242.02,84", PicoEvent{Kind: "check",
+			Text: "ADC check PASS · regs 01 04 50 02 (after reset 00 00 00 00) · 21.30 °C · 20 samples, " +
+				"0 timeouts, dt 50–51 ms · mean 1234.5, sd 3.2 codes · mainboard RTD fault 84"}, true},
+		{"@rtd,200,x,00", PicoEvent{}, false},
 		{"@check,00 00 00 00,01 04 50 02,PASS,21.30,20,0,50,51,1234.5,3.2", PicoEvent{Kind: "check",
 			Text: "ADC check PASS · regs 01 04 50 02 (after reset 00 00 00 00) · 21.30 °C · 20 samples, " +
 				"0 timeouts, dt 50–51 ms · mean 1234.5, sd 3.2 codes"}, true},

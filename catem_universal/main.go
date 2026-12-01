@@ -218,10 +218,10 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 		application.connected = false
 		application.picoState = "disconnected"
 		if application.message == checkRunningMessage {
-			application.message = "ADC check: the Pico disconnected before replying."
+			application.message = "ADC check: the sensor disconnected before replying."
 		}
 		if session.Active {
-			application.message = "Pico disconnected (" + event.Text + "); reconnecting, acquisition continues."
+			application.message = "Sensor disconnected (" + event.Text + "); reconnecting, acquisition continues."
 		}
 	case "state":
 		application.picoState, application.picoVersion = event.State, event.Version
@@ -236,6 +236,10 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 		if session.Active {
 			session.SetTemp(event.Temp)
 		}
+	case "rtd":
+		if session.Active {
+			session.SetRTD(event.Temp, event.Text)
+		}
 	case "sample":
 		if session.Active {
 			application.picoState = "cont"
@@ -249,7 +253,7 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 		if strings.HasPrefix(event.Text, "@err,busy") && session.Active {
 			session.Stop()
 		}
-		application.message = "Pico: " + event.Text
+		application.message = "Sensor: " + event.Text
 	case "check":
 		application.message = event.Text
 	}
@@ -281,7 +285,7 @@ func (application *App) toggleSession() {
 		return
 	}
 	if !application.connected {
-		application.message = "Connect the Pico first."
+		application.message = "Connect the sensor first."
 		return
 	}
 	application.openNameDialog()
@@ -333,7 +337,7 @@ func (application *App) sessionDirectory() string {
 // simulation or Live View.
 func (application *App) startSession(testName string, live bool) bool {
 	if !application.connected {
-		application.message = "Connect the Pico first."
+		application.message = "Connect the sensor first."
 		return false
 	}
 	application.liveView = live

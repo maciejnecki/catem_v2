@@ -291,17 +291,17 @@ func (application *App) stepperRow(gtx C, control *stepper, label, value string)
 // layoutHeader shows the connection, the session files and Start / Stop.
 func (application *App) layoutHeader(gtx C) D {
 	session := &application.session
-	connection := "Searching for the Pico (USB) ..."
+	connection := "Searching for the sensor (USB) ..."
 	connectionColour := colourWarning
 	if application.connected {
-		connection = fmt.Sprintf("Pico on %s · %s", application.port, application.picoState)
+		connection = fmt.Sprintf("Sensor on %s · %s", application.port, application.picoState)
 		if application.picoVersion != "" {
 			connection += " · fw " + application.picoVersion
 		}
 		connectionColour = colourGood
 	}
 	if application.simulating {
-		connection = "SIMULATION (no Pico) · " + application.picoState
+		connection = "SIMULATION (no sensor) · " + application.picoState
 		connectionColour = colourWarning
 	}
 	details := fmt.Sprintf("Data folder %s", application.directory)
@@ -314,6 +314,9 @@ func (application *App) layoutHeader(gtx C) D {
 		}
 		if !math.IsNaN(session.TempC) {
 			details += fmt.Sprintf(" · board %.2f °C", session.TempC)
+		}
+		if session.RTD != "" {
+			details += " · mainboard RTD " + session.RTD
 		}
 		if session.OpenedPath == "" {
 			details += fmt.Sprintf(" · gaps %d · timeouts %d · dropped %d", session.Gaps, session.Timeouts,

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,12 +15,16 @@ import (
 	"go.bug.st/serial/enumerator"
 )
 
-// picoVendorID is the Raspberry Pi USB vendor ID of the Pico 2's serial port.
-const picoVendorID = "2E8A"
+// sensorVendorIDs are the USB vendor IDs of the sensor boards' serial ports:
+// Raspberry Pi (the Pico 2) and Espressif (the ESP32-C6's native USB port).
+var sensorVendorIDs = []string{"2E8A", "303A"}
 
 // PicoEvent is one thing heard from the Pico link. Kind is "connected",
-// "disconnected", "state", "temp", "sample", "status", "check" or "error".
-// Flag is the sample's ADC flag: "-" normal, "T" DRDY timeout, "G" gap.
+// "disconnected", "state", "temp", "rtd", "sample", "status", "check" or
+// "error". Flag is the sample's ADC flag: "-" normal, "T" DRDY timeout, "G"
+// gap. An "rtd" event (ESP32-C6 mainboard only) has the temperature in Temp,
+// the sample it precedes in Sample and the MAX31865 fault status (hex, "00"
+// none) in Text.
 type PicoEvent struct {
 	Kind     string
 	Port     string
@@ -37,7 +42,7 @@ type PicoEvent struct {
 
 // Pico runs the serial link in the background: it finds the Pico, keeps
 // reconnecting, turns its lines into events and sends commands. The Pico
-// only acquires: "cont" streams every conversion as "@v,n,code,flag" until
+// (or the ESP32-C6, which speaks the same protocol) only acquires: "cont" streams every conversion as "@v,n,code,flag" until
 // "stop", and "check" runs its ADC self-test. With simulation on, a simulated Pico
 // (simulation.go) takes the real one's place and real Picos are ignored.
 type Pico struct {
@@ -120,8 +125,8 @@ func (pico *Pico) dropStaleCommands() {
 	}
 }
 
-// candidatePorts lists the Pico's serial ports (by USB vendor ID). On the Mac
-// only the /dev/cu.* call-out devices are used.
+// candidatePorts lists the sensor boards' serial ports (by USB vendor ID). On
+// the Mac only the /dev/cu.* call-out devices are used.
 func candidatePorts() []string {
 	details, err := enumerator.GetDetailedPortsList()
 	if err != nil {
@@ -129,7 +134,8 @@ func candidatePorts() []string {
 	}
 	var names []string
 	for _, detail := range details {
-		if !detail.IsUSB || !strings.EqualFold(detail.VID, picoVendorID) {
+		matchesVendor := func(vendorID string) bool { return strings.EqualFold(detail.VID, vendorID) }
+		if !detail.IsUSB || !slices.ContainsFunc(sensorVendorIDs, matchesVendor) {
 			continue
 		}
 		if runtime.GOOS == "darwin" && !strings.HasPrefix(detail.Name, "/dev/cu.") {
@@ -241,6 +247,16 @@ func parseLine(line string) (PicoEvent, bool) {
 		return PicoEvent{Kind: "status", Gaps: gaps, Timeouts: timeouts, Dropped: dropped}, true
 	case "@check":
 		return parseCheck(fields)
+	case "@rtd":
+		if len(fields) != 4 {
+			return PicoEvent{}, false
+		}
+		sample, errSample := strconv.ParseUint(fields[1], 10, 64)
+		temp, errTemp := strconv.ParseFloat(fields[2], 64)
+		if errSample != nil || errTemp != nil {
+			return PicoEvent{}, false
+		}
+		return PicoEvent{Kind: "rtd", Sample: sample, Temp: temp, Text: fields[3]}, true
 	case "@temp":
 		if len(fields) != 2 {
 			return PicoEvent{}, false
@@ -271,13 +287,26 @@ func parseState(line string) PicoEvent {
 
 // parseCheck turns the fields of an @check reply (reset registers, setup
 // registers, PASS or FAIL, temperature, samples, timeouts, spacing min and
-// max in ms, mean and sd in codes) into one line of text for the window.
+// max in ms, mean and sd in codes; from the ESP32-C6 also the RTD
+// temperature and fault status) into one line of text for the window.
 func parseCheck(fields []string) (PicoEvent, bool) {
-	if len(fields) != 11 {
+	if len(fields) != 11 && len(fields) != 13 {
 		return PicoEvent{}, false
 	}
 	text := fmt.Sprintf("ADC check %s · regs %s (after reset %s) · %s °C · %s samples, %s timeouts, "+
 		"dt %s–%s ms · mean %s, sd %s codes", fields[3], fields[2], fields[1], fields[4], fields[5], fields[6],
 		fields[7], fields[8], fields[9], fields[10])
+	if len(fields) == 13 {
+		text += " · mainboard RTD " + rtdText(fields[11], fields[12])
+	}
 	return PicoEvent{Kind: "check", Text: text}, true
+}
+
+// rtdText shows an RTD reading: the temperature, or the fault status when
+// the MAX31865 reports one.
+func rtdText(temp, fault string) string {
+	if fault != "00" {
+		return "fault " + fault
+	}
+	return temp + " °C"
 }

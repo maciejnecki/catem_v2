@@ -43,7 +43,8 @@ type UserFlag struct {
 // indexed from the session start (NaN = missing), its raw CSV, the user
 // flags and the timed averages with their CSV. TestName is part of both file
 // names. OpenedPath is set when the session is a saved raw CSV opened for
-// review rather than an acquisition.
+// review rather than an acquisition. RTD is the latest mainboard RTD reading
+// as shown on screen (ESP32-C6 only; empty without one).
 type Session struct {
 	Active     bool
 	StartTime  time.Time
@@ -60,9 +61,11 @@ type Session struct {
 	Pending    *TimedResult
 	Flags      []UserFlag
 	OpenedPath string
+	RTD        string
 
 	directory      string
 	pendingFlags   []string
+	pendingRTD     string
 	indexOffset    int64
 	rebase         bool
 	lastSampleWall time.Time
@@ -139,7 +142,7 @@ func (session *Session) Start(directory, testName string) error {
 	session.rawFile, session.RawName = file, name
 	session.rawWriter = bufio.NewWriter(file)
 	fmt.Fprintf(session.rawWriter, "# CATEM universal raw stream\n# start,%s\n# test,%s\n# fa_per_code,%.9f\n"+
-		"n,t_s,code,fA,adc_flag,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
+		"n,t_s,code,fA,adc_flag,rtd_C,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
 	session.Active = true
 	return nil
 }
@@ -147,10 +150,11 @@ func (session *Session) Start(directory, testName string) error {
 // Restart closes the session's files and starts new ones in directory (none
 // when empty) while the Pico keeps streaming: the samples, the timed averages
 // and the time axis start again at 0. The board temperature (measured when
-// streaming started) is carried over, and the new raw file, named testName,
+// streaming started) and the on-screen RTD reading are carried over, and
+// the new raw file, named testName,
 // names the file it continues, if there was one.
 func (session *Session) Restart(directory, testName string) error {
-	previousName, temp := session.RawName, session.TempC
+	previousName, temp, rtd := session.RawName, session.TempC, session.RTD
 	session.Stop()
 	if err := session.Start(directory, testName); err != nil {
 		return err
@@ -162,6 +166,7 @@ func (session *Session) Restart(directory, testName string) error {
 	if !math.IsNaN(temp) {
 		session.SetTemp(temp)
 	}
+	session.RTD = rtd
 	return nil
 }
 
@@ -197,10 +202,27 @@ func (session *Session) SetTemp(temp float64) {
 	}
 }
 
+// SetRTD takes a mainboard RTD reading, which the ESP32-C6 sends just before
+// the sample it belongs to: it goes in that sample's rtd_C cell. With a fault
+// (status other than "00") the cell stays empty and a "# rtd_fault,<status>"
+// comment line marks the place in the raw file.
+func (session *Session) SetRTD(temp float64, fault string) {
+	value := fmt.Sprintf("%.2f", temp)
+	session.RTD = rtdText(value, fault)
+	if fault != "00" {
+		if session.rawWriter != nil {
+			fmt.Fprintf(session.rawWriter, "# rtd_fault,%s\n", fault)
+		}
+		return
+	}
+	session.pendingRTD = value
+}
+
 // AddSample stores conversion n from the Pico. When the Pico restarted
 // streaming (n back near 0) the session index continues after the wall-clock
 // time that passed, so the time axis stays true. adcFlag ("-", "T" DRDY
-// timeout or "G" gap, from the Pico) is only recorded in the raw file.
+// timeout or "G" gap, from the Pico) is only recorded in the raw file, as is
+// an RTD reading that arrived just before this sample.
 func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 	now := time.Now()
 	if session.rebase {
@@ -231,13 +253,14 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 		flagField = csvText(flagText)
 	}
 	if session.rawWriter != nil {
-		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f,%s,%s\n", index, float64(index)/samplesPerSecond, code,
-			femtoamps, adcFlag, flagField)
+		fmt.Fprintf(session.rawWriter, "%d,%.2f,%d,%.4f,%s,%s,%s\n", index, float64(index)/samplesPerSecond, code,
+			femtoamps, adcFlag, session.pendingRTD, flagField)
 		if now.Sub(session.lastFlush) >= time.Second {
 			session.writeFailure(session.rawWriter.Flush())
 			session.lastFlush = now
 		}
 	}
+	session.pendingRTD = ""
 }
 
 // AddFlag marks a user event while acquiring. The next sample carries text
