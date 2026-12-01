@@ -27,7 +27,7 @@
 #include "pico/stdlib.h"
 #include "tusb.h"
 
-#define VERSION       "2.0.0"
+#define VERSION       "2.0.1"
 #define SAMPLES_PER_S 20
 
 // A conversion later than this after the previous one is flagged 'G'
@@ -52,17 +52,30 @@ static uint32_t now_ms(void) {
     return to_ms_since_boot(get_absolute_time());
 }
 
-// Sends only if the whole line fits in the USB buffer now.
+// Sends only if the whole line fits in the USB buffer now. The buffer holds
+// 64 bytes, so a line longer than that never goes this way; the lines sent
+// while streaming are about 30 bytes.
 static bool send_now(const char* text, size_t length) {
     if(!stdio_usb_connected() || tud_cdc_write_available() < length) return false;
     stdio_put_string(text, (int)length, false, false);
     return true;
 }
 
-// Waits for room in the USB buffer, up to SEND_TIMEOUT_US.
+// Sends the line in pieces as room appears in the USB buffer, giving up
+// after SEND_TIMEOUT_US; used only while idle, when nothing else is sent in
+// between. A reply such as @check is longer than the 64-byte buffer, so it
+// cannot wait to fit whole.
 static bool send_wait(const char* text, size_t length) {
     uint32_t start_us = time_us_32();
-    while(!send_now(text, length)) {
+    while(length > 0) {
+        size_t room = stdio_usb_connected() ? tud_cdc_write_available() : 0;
+        if(room > 0) {
+            size_t piece = length < room ? length : room;
+            stdio_put_string(text, (int)piece, false, false);
+            text += piece;
+            length -= piece;
+            continue;
+        }
         if(!stdio_usb_connected() || time_us_32() - start_us > SEND_TIMEOUT_US) return false;
         sleep_us(200);
     }
