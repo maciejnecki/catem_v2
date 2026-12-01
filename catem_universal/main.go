@@ -241,6 +241,10 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 		if session.Active {
 			session.SetRTD(event.Temp, event.Text)
 		}
+	case "count":
+		if session.Active {
+			session.SetS9705Count(event.Sample, event.Count)
+		}
 	case "sample":
 		if session.Active {
 			application.picoState = "cont"
