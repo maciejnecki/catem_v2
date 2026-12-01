@@ -41,6 +41,7 @@ type App struct {
 	pico        *Pico
 	connected   bool
 	simulating  bool
+	bluetooth   bool
 	liveView    bool
 	port        string
 	picoState   string
@@ -494,6 +495,26 @@ func (application *App) toggleSimulation() {
 	application.simulating = true
 	application.message = ""
 	application.pico.SetSimulation(true)
+}
+
+// toggleBluetooth ends the Bluetooth link, stopping any acquisition on it,
+// or, with no sensor on USB and no simulation, starts searching for a CATEM
+// board over Bluetooth.
+func (application *App) toggleBluetooth() {
+	if application.bluetooth {
+		if application.session.Active {
+			application.stopSession()
+		}
+		application.bluetooth = false
+		application.pico.SetBluetooth(false)
+		return
+	}
+	if application.connected || application.simulating {
+		return
+	}
+	application.bluetooth = true
+	application.message = ""
+	application.pico.SetBluetooth(true)
 }
 
 // shutdown stops the Pico's stream and closes the files when the window closes.
