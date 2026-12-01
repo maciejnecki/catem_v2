@@ -66,6 +66,9 @@ type controls struct {
 	showRaw, showRejected, showProcessed        widget.Bool
 	showBaseline, showTimed, showMinMax         widget.Bool
 	showDetector, showS9705                     widget.Bool
+	tracesButton                                widget.Clickable
+	tracesOpen                                  bool
+	tracesScrim, tracesPanel                    int
 	s9705Gate                                   stepper
 	stageRows                                   []*stageRow
 	addStage                                    map[StageKind]*widget.Clickable
@@ -285,13 +288,7 @@ func (application *App) borderedEditor(gtx C, field *widget.Editor, hint string)
 // stepperRow lays out "label   - value +" and returns -1 / +1 when a button
 // was pressed since the last frame.
 func (application *App) stepperRow(gtx C, control *stepper, label, value string) (int, D) {
-	direction := 0
-	if control.minus.Clicked(gtx) {
-		direction = -1
-	}
-	if control.plus.Clicked(gtx) {
-		direction = 1
-	}
+	direction := control.direction(gtx)
 	dimensions := layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}.Layout(gtx, func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, application.text(label, colourMuted)),
@@ -305,6 +302,57 @@ func (application *App) stepperRow(gtx C, control *stepper, label, value string)
 		)
 	})
 	return direction, dimensions
+}
+
+// direction is -1 or +1 when the stepper's minus or plus was clicked, else 0.
+func (control *stepper) direction(gtx C) int {
+	direction := 0
+	if control.minus.Clicked(gtx) {
+		direction = -1
+	}
+	if control.plus.Clicked(gtx) {
+		direction = 1
+	}
+	return direction
+}
+
+// toolbarTextSize is the one text size of the graph settings row, the size
+// of its buttons.
+const toolbarTextSize = unit.Sp(13)
+
+// toolbarText is a label of the graph settings row in the given colour.
+func (application *App) toolbarText(txt string, colour color.NRGBA) layout.Widget {
+	return func(gtx C) D {
+		label := material.Label(application.theme, toolbarTextSize, txt)
+		label.Color = colour
+		return label.Layout(gtx)
+	}
+}
+
+// toolbarStepper is the graph settings row's compact stepper: its label,
+// then minus, the value in a narrow box and plus; it returns the step
+// direction as stepperRow does.
+func (application *App) toolbarStepper(gtx C, control *stepper, label, value string) (int, D) {
+	direction := control.direction(gtx)
+	dimensions := layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		layout.Rigid(application.toolbarText(label, colourMuted)),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+		layout.Rigid(func(gtx C) D { return application.smallButton(gtx, &control.minus, "−") }),
+		layout.Rigid(func(gtx C) D {
+			gtx.Constraints.Min.X = gtx.Dp(52)
+			gtx.Constraints.Max.X = gtx.Constraints.Min.X
+			return layout.Center.Layout(gtx, application.toolbarText(value, color.NRGBA{A: 255}))
+		}),
+		layout.Rigid(func(gtx C) D { return application.smallButton(gtx, &control.plus, "+") }),
+	)
+	return direction, dimensions
+}
+
+// toolbarRadio is a radio button of the graph settings row, sized to its text.
+func (application *App) toolbarRadio(group *widget.Enum, key, txt string) layout.Widget {
+	style := material.RadioButton(application.theme, group, key, txt)
+	style.TextSize, style.Size = toolbarTextSize, unit.Dp(20)
+	return style.Layout
 }
 
 // layoutHeader shows the connection and the session files, with Open
@@ -574,9 +622,9 @@ func latestValue(values []float64) float64 {
 }
 
 // layoutToolbar: one compact row of the graph settings: view span, live and
-// diagnostics; the y axis mode with Fit; the trace toggles; the sensor
-// toggles (light detector, S9705) and the S9705 gate. On a narrow
-// window the row scrolls sideways rather than being cut off.
+// diagnostics; the S9705 gate; the y axis mode with Fit; at the right end
+// the Traces dropdown (each sensor and its traces on or off). On a narrow
+// window the controls on the left scroll sideways rather than being cut off.
 func (application *App) layoutToolbar(gtx C) D {
 	settings := &application.settings
 	widgets := application.widgets
@@ -623,8 +671,8 @@ func (application *App) layoutToolbar(gtx C) D {
 	gap := layout.Spacer{Width: unit.Dp(6)}.Layout
 	items := []layout.Widget{
 		func(gtx C) D {
-			gtx.Constraints.Max.X = gtx.Dp(210)
-			direction, dimensions := application.stepperRow(gtx, &widgets.span, "View", formatSpan(settings.SpanSeconds))
+			direction, dimensions := application.toolbarStepper(gtx, &widgets.span, "View",
+				formatSpan(settings.SpanSeconds))
 			if direction != 0 {
 				settings.SpanSeconds = stepLadder(ladderSpanSeconds, settings.SpanSeconds, direction)
 				graph.Follow = true
@@ -657,24 +705,8 @@ func (application *App) layoutToolbar(gtx C) D {
 			return button.Layout(gtx)
 		},
 		application.divider,
-		application.text("Y", colourMuted),
-		material.RadioButton(application.theme, &widgets.yMode, "dynamic", "Dyn").Layout,
-		material.RadioButton(application.theme, &widgets.yMode, "frozen", "Frz").Layout,
-		gap,
-		func(gtx C) D { return application.smallButton(gtx, &widgets.fitY, "Fit") },
-		application.divider,
-		material.CheckBox(application.theme, &widgets.showRaw, "Raw").Layout,
-		material.CheckBox(application.theme, &widgets.showRejected, "Rej").Layout,
-		material.CheckBox(application.theme, &widgets.showProcessed, "Proc").Layout,
-		material.CheckBox(application.theme, &widgets.showBaseline, "Base").Layout,
-		material.CheckBox(application.theme, &widgets.showTimed, "Timed").Layout,
-		application.divider,
-		material.CheckBox(application.theme, &widgets.showDetector, "Detector").Layout,
-		material.CheckBox(application.theme, &widgets.showS9705, "S9705").Layout,
-		gap,
 		func(gtx C) D {
-			gtx.Constraints.Max.X = gtx.Dp(190)
-			direction, dimensions := application.stepperRow(gtx, &widgets.s9705Gate, "Gate",
+			direction, dimensions := application.toolbarStepper(gtx, &widgets.s9705Gate, "Gate",
 				formatSpan(settings.S9705GateSec))
 			if direction != 0 {
 				settings.S9705GateSec = stepLadder(ladderGateSeconds, settings.S9705GateSec, direction)
@@ -682,10 +714,139 @@ func (application *App) layoutToolbar(gtx C) D {
 			}
 			return dimensions
 		},
+		application.divider,
+		application.toolbarText("Y", colourMuted),
+		gap,
+		application.toolbarRadio(&widgets.yMode, "dynamic", "Dyn"),
+		application.toolbarRadio(&widgets.yMode, "frozen", "Frz"),
+		gap,
+		func(gtx C) D { return application.smallButton(gtx, &widgets.fitY, "Fit") },
 	}
+
+	// The controls on the left (scrolling sideways when the window is narrow), Traces on the right
 	return application.card(gtx, "", func(gtx C) D {
-		return widgets.toolbarList.Layout(gtx, len(items), func(gtx C, index int) D { return items[index](gtx) })
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, func(gtx C) D {
+				return widgets.toolbarList.Layout(gtx, len(items), func(gtx C, index int) D { return items[index](gtx) })
+			}),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
+			layout.Rigid(application.layoutTracesMenu),
+		)
 	})
+}
+
+// layoutTracesMenu: the "Traces" button with a down arrow; while open, the
+// traces panel below it (layoutTracesPanel), drawn over the window after
+// everything else.
+func (application *App) layoutTracesMenu(gtx C) D {
+	widgets := application.widgets
+	if widgets.tracesButton.Clicked(gtx) {
+		widgets.tracesOpen = !widgets.tracesOpen
+	}
+	style := material.ButtonLayout(application.theme, &widgets.tracesButton)
+	style.CornerRadius = unit.Dp(4)
+	dimensions := style.Layout(gtx, func(gtx C) D {
+		inset := layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(4), Left: unit.Dp(9), Right: unit.Dp(9)}
+		return inset.Layout(gtx, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					label := material.Label(application.theme, toolbarTextSize, "Traces")
+					label.Color = application.theme.Palette.ContrastFg
+					return label.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx C) D { return application.downArrow(gtx) }),
+			)
+		})
+	})
+	if widgets.tracesOpen {
+		macro := op.Record(gtx.Ops)
+		application.layoutTracesPanel(gtx, dimensions.Size)
+		op.Defer(gtx.Ops, macro.Stop())
+	}
+	return dimensions
+}
+
+// downArrow is a small filled triangle pointing down, in the button text colour.
+func (application *App) downArrow(gtx C) D {
+	width, height := float32(gtx.Dp(8)), float32(gtx.Dp(5))
+	var path clip.Path
+	path.Begin(gtx.Ops)
+	path.MoveTo(f32.Pt(0, 0))
+	path.LineTo(f32.Pt(width, 0))
+	path.LineTo(f32.Pt(width/2, height))
+	path.Close()
+	paint.FillShape(gtx.Ops, application.theme.Palette.ContrastFg, clip.Outline{Path: path.End()}.Op())
+	return D{Size: image.Pt(int(width), int(height))}
+}
+
+// layoutTracesPanel: the open Traces dropdown, below the button (of size
+// button) with their right edges lined up: the light detector with its traces indented under it (greyed while
+// it is off), then the S9705. A press anywhere outside the panel closes it;
+// presses on the panel itself are kept from doing so.
+func (application *App) layoutTracesPanel(gtx C, button image.Point) {
+	widgets := application.widgets
+
+	// Click catcher over the whole window, under the panel
+	scrim := clip.Rect{Min: image.Pt(-1<<15, -1<<15), Max: image.Pt(1<<15, 1<<15)}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &widgets.tracesScrim)
+	for {
+		received, ok := gtx.Event(pointer.Filter{Target: &widgets.tracesScrim, Kinds: pointer.Press})
+		if !ok {
+			break
+		}
+		if press, isPointer := received.(pointer.Event); isPointer && press.Kind == pointer.Press {
+			widgets.tracesOpen = false
+		}
+	}
+	scrim.Pop()
+
+	gtx.Constraints = layout.Constraints{Max: image.Pt(gtx.Dp(260), gtx.Dp(400))}
+	check := func(value *widget.Bool, caption string, indented, enabled bool) layout.FlexChild {
+		return layout.Rigid(func(gtx C) D {
+			if !enabled {
+				gtx = gtx.Disabled()
+			}
+			inset := layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2)}
+			if indented {
+				inset.Left = unit.Dp(24)
+			}
+			style := material.CheckBox(application.theme, value, caption)
+			style.TextSize, style.Size = toolbarTextSize, unit.Dp(20)
+			return inset.Layout(gtx, style.Layout)
+		})
+	}
+	detector := widgets.showDetector.Value
+	macro := op.Record(gtx.Ops)
+	dimensions := layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			check(&widgets.showDetector, "Light detector", false, true),
+			check(&widgets.showRaw, "Raw", true, detector),
+			check(&widgets.showRejected, "Rejected", true, detector),
+			check(&widgets.showProcessed, "Processed", true, detector),
+			check(&widgets.showBaseline, "Baseline", true, detector),
+			check(&widgets.showTimed, "Timed averages", true, detector),
+			check(&widgets.showS9705, "S9705", false, true),
+		)
+	})
+	content := macro.Stop()
+	defer op.Offset(image.Pt(button.X-dimensions.Size.X, button.Y+gtx.Dp(4))).Push(gtx.Ops).Pop()
+
+	// The panel: a white rounded box with a border, which keeps presses from the catcher
+	box := image.Rectangle{Max: dimensions.Size}
+	radius := gtx.Dp(6)
+	panelArea := clip.UniformRRect(box, radius).Push(gtx.Ops)
+	event.Op(gtx.Ops, &widgets.tracesPanel)
+	for {
+		if _, ok := gtx.Event(pointer.Filter{Target: &widgets.tracesPanel, Kinds: pointer.Press}); !ok {
+			break
+		}
+	}
+	paint.FillShape(gtx.Ops, colourCard, clip.UniformRRect(box, radius).Op(gtx.Ops))
+	panelArea.Pop()
+	paint.FillShape(gtx.Ops, colourBorder, clip.Stroke{Path: clip.UniformRRect(box, radius).Path(gtx.Ops),
+		Width: float32(gtx.Dp(1))}.Op())
+	content.Add(gtx.Ops)
 }
 
 // divider is a thin vertical line between groups of controls.
