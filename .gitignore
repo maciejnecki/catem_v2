@@ -3,6 +3,9 @@ runs/
 
 # Build outputs
 catem_pico/build/
+esp_firmware/build/
+esp_firmware/sdkconfig
+esp_firmware/sdkconfig.old
 catem_universal/catem_universal
 catem_universal/catem_universal.exe
 

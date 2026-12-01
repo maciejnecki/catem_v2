@@ -1,0 +1,11 @@
+# The native USB port carries only the sensor protocol: no console or log
+# output on it (the console stays on UART0, the pins of the UART port)
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
+# 1 ms ticks, so the waits for the ADC can yield in 1 ms steps
+CONFIG_FREERTOS_HZ=1000
+
+# Room for the formatted replies
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
