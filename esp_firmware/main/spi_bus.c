@@ -33,6 +33,11 @@ void spi_bus_init(void) {
         .quadhd_io_num = -1,
     };
     ESP_ERROR_CHECK(spi_bus_initialize(SPI_HOST_ID, &bus, SPI_DMA_DISABLED));
+
+    // MISO pulled up, so a light detector that does not answer (unpowered or
+    // unplugged) reads FF with DRDY timeouts instead of zeros that look valid
+    gpio_pullup_en(SPI_PIN_MISO);
+
     spi_device_interface_config_t settings = {
         .mode = 1,
         .clock_speed_hz = SPI_HZ,
