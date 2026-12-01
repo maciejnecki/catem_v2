@@ -81,6 +81,11 @@ void ads1220_init(void) {
     gpio_set_function(PIN_SCK, GPIO_FUNC_SPI);
     gpio_set_function(PIN_MOSI, GPIO_FUNC_SPI);
     gpio_set_function(PIN_MISO, GPIO_FUNC_SPI);
+
+    // MISO pulled up, so a light detector that does not answer (unpowered or
+    // unplugged) reads FF with DRDY timeouts instead of zeros that look valid
+    gpio_pull_up(PIN_MISO);
+
     last_read_us = time_us_32();
 }
 
