@@ -178,14 +178,19 @@ func TestSessionFlags(test *testing.T) {
 		test.Fatal(err)
 	}
 	session.AddSample(0, 1000, "-")
+	session.SetRTD(23.456, "00")
 	session.AddFlag(`50Hz "burst"`)
 	session.AddFlag("second")
 	session.AddSample(1, 1000, "-")
 	session.AddSample(2, 1000, "T")
 	session.AddFlag("")
+	session.SetRTD(-242.02, "84")
 	session.AddSample(3, 1000, "-")
 	session.Stop()
 
+	if session.RTD != "fault 84" {
+		test.Fatalf("RTD shows %q", session.RTD)
+	}
 	if len(session.Flags) != 2 || session.Flags[0] != (UserFlag{Index: 1, Text: `50Hz "burst"; second`}) ||
 		session.Flags[1] != (UserFlag{Index: 3, Text: ""}) {
 		test.Fatalf("flags %+v", session.Flags)
@@ -195,9 +200,9 @@ func TestSessionFlags(test *testing.T) {
 		test.Fatal(err)
 	}
 	text := string(content)
-	for _, want := range []string{"\nn,t_s,code,fA,adc_flag,flag\n", "\n0,0.00,1000,35.7389,-,\n",
-		"\n1,0.05,1000,35.7389,-,\"50Hz \"\"burst\"\"; second\"\n", "\n2,0.10,1000,35.7389,T,\n",
-		"\n3,0.15,1000,35.7389,-,\"\"\n"} {
+	for _, want := range []string{"\nn,t_s,code,fA,adc_flag,rtd_C,flag\n", "\n0,0.00,1000,35.7389,-,,\n",
+		"\n1,0.05,1000,35.7389,-,23.46,\"50Hz \"\"burst\"\"; second\"\n", "\n2,0.10,1000,35.7389,T,,\n",
+		"\n# rtd_fault,84\n3,0.15,1000,35.7389,-,,\"\"\n"} {
 		if !strings.Contains(text, want) {
 			test.Fatalf("raw file lacks %q:\n%s", want, text)
 		}
