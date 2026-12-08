@@ -192,6 +192,10 @@ bool fit_active(void) {
     return fitting;
 }
 
+void fit_cancel(void) {
+    fitting = false;
+}
+
 // Each 150 s window gives a least-squares cooling rate and its mean
 // temperature above the room.
 bool fit_add(float temperature, float room) {

@@ -1418,6 +1418,7 @@ static void begin_run(float temperature) {
     integral_previous_temperature = NAN;
     coast_active = false;
     fast_truncated = false;
+    fit_cancel();
     run_fast = fast_ready() && config.fast_enable && (config.setpoint - temperature) >= FAST_MIN_GAP;
     if(temperature >= config.setpoint) {
         out_printf("[CMD] already at setpoint\n");

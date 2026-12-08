@@ -54,6 +54,9 @@ void fit_begin(void);
 // True while the loss-law fit runs.
 bool fit_active(void);
 
+// Ends the loss-law fit without a result (a new run starts).
+void fit_cancel(void);
+
 // Adds a WATCH reading with this run's room temperature; true once the fit
 // has run for its full 60 min.
 bool fit_add(float temperature, float room);
