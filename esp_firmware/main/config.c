@@ -24,7 +24,7 @@
 #define P_SAFETY 1.15f
 
 // The profile that is active on a board with nothing stored
-#define PROFILE_DEFAULT_ID 3
+#define PROFILE_DEFAULT_ID 2
 
 // NVS namespace, keys and the version of the stored records
 #define STORE_NAMESPACE  "heater"
@@ -44,7 +44,8 @@
  * cal_offset +0.716 K). p_real 92.5 W is the CALCULATED cold value
  * 24^2 / 6.23 ohm and errs high (safe) -- replace it with the measured
  * V (across the cartridges) * I under load. Models are empty: every block
- * relearns.
+ * relearns, except block #2: its cal_offset, p_real and model are the
+ * user's recorded calibration values (preloaded 2026-12-08).
  * rref 4293 ohm: R24 on the control board, measured (2026-11-30). cal_offset
  * +0.716 K was found with the old breakout and must be re-checked on the board.
  *
@@ -52,7 +53,7 @@
  * ------------------------------------------------------------------------ */
 const ProfileDefinition PROFILE_DEFS[] = {
     {1, "block #1", 4293.0f, 0.716f, 68.0f, 92.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
-    {2, "block #2", 4293.0f, 0.716f, 96.75f, 92.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
+    {2, "block #2", 4293.0f, 0.4991244f, 96.75f, 90.0f, 1.4190476f, 16.472542f, 3.1277924f, 127.37174f, 42.8418f, 1.2172252f},
     {3, "block #3", 4293.0f, 0.716f, 81.44f, 92.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
     {4, "block #4", 4293.0f, 0.716f, 68.79f, 92.5f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
 };

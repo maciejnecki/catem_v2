@@ -12,6 +12,7 @@
 #include "commands.h"
 #include "config.h"
 #include "cycle.h"
+#include "devkit_led.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_err.h"
 #include "heater.h"
@@ -45,6 +46,7 @@ void app_main(void) {
     // gates) holds the heater off.
     heater_gate_begin();
     outputs_begin();
+    devkit_led_off();
 
     // Both chip selects high before anything else touches the bus
     spi_bus_init();

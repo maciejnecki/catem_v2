@@ -1,9 +1,9 @@
 idf_component_register(
-    SRCS main.c io.c optical.c heater.c config.c drift.c room.c pressure.c outputs.c cycle.c commands.c
+    SRCS main.c devkit_led.c io.c optical.c heater.c config.c drift.c room.c pressure.c outputs.c cycle.c commands.c
          i2c_bus.c ble_link.c spi_bus.c ads1220.c max31865.c s9705.c
     INCLUDE_DIRS .
     PRIV_REQUIRES esp_driver_spi esp_driver_gpio esp_driver_usb_serial_jtag esp_driver_i2c esp_driver_ledc
-                  esp_driver_pcnt esp_timer esp_ringbuf bt nvs_flash)
+                  esp_driver_pcnt esp_driver_rmt esp_timer esp_ringbuf bt nvs_flash)
 
 # Strict warnings on the app sources only (not ESP-IDF)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror)
