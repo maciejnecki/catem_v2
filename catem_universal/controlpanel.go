@@ -134,6 +134,23 @@ func (application *App) refreshBoard() {
 	}
 }
 
+// calibrateZero asks, then sends "cal 0.0": the block sits at 0 °C (ice
+// bath) and the board moves cal_offset so its reading becomes 0.000 °C. The
+// board keeps the new offset only in RAM, so "save" follows, then "cfg".
+func (application *App) calibrateZero() {
+	if !application.connected || !application.heaterIdle() || application.cycleActive {
+		return
+	}
+	application.openConfirm("Zero the block sensor",
+		"Is the block at exactly 0 °C (ice bath)? The board shifts its sensor offset so the current "+
+			"reading becomes 0.000 °C and saves the settings.",
+		"Calibrate", func() {
+			for _, command := range []string{"cal 0.0", "save", "cfg"} {
+				application.send(command)
+			}
+		})
+}
+
 // selectProfile asks before switching the board to another block profile:
 // the board loads that profile's settings and model.
 func (application *App) selectProfile(profile BoardProfile) {
@@ -157,7 +174,7 @@ func (application *App) selectProfile(profile BoardProfile) {
 type controlWidgets struct {
 	outputs  [3]widget.Clickable
 	commands [6]widget.Clickable
-	refresh  widget.Clickable
+	calZero  widget.Clickable
 	profiles []widget.Clickable
 }
 
@@ -175,10 +192,8 @@ func (application *App) layoutControlPanel(gtx C) D {
 			application.pressControl(index)
 		}
 	}
-	for widgets.refresh.Clicked(gtx) {
-		if application.connected {
-			application.refreshBoard()
-		}
+	for widgets.calZero.Clicked(gtx) {
+		application.calibrateZero()
 	}
 
 	var outputs []layout.FlexChild
@@ -217,19 +232,19 @@ func (application *App) layoutControlPanel(gtx C) D {
 			return layout.Flex{}.Layout(gtx, append(buttons, extra...)...)
 		}
 	}
-	refresh := layout.Rigid(func(gtx C) D {
-		if !application.connected {
+	calZero := layout.Rigid(func(gtx C) D {
+		if !application.connected || !application.heaterIdle() || application.cycleActive {
 			gtx = gtx.Disabled()
 		}
-		return application.smallButton(gtx, &widgets.refresh, "Refresh")
+		return application.smallButton(gtx, &widgets.calZero, "Cal 0.0 °C")
 	})
 	row := func(widget layout.Widget) layout.FlexChild {
 		return layout.Rigid(func(gtx C) D { return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, widget) })
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		row(func(gtx C) D { return layout.Flex{}.Layout(gtx, outputs...) }),
-		row(commandRow(0, 2)),
-		row(commandRow(2, len(controlCommands), refresh)),
+		row(commandRow(0, 2, calZero)),
+		row(commandRow(2, len(controlCommands))),
 	)
 }
 

@@ -121,3 +121,22 @@ func TestNoManualHeater(test *testing.T) {
 		}
 	}
 }
+
+// Cal 0.0 asks first, then sends "cal 0.0" and saves; never during a run.
+func TestCalibrateZero(test *testing.T) {
+	application, link := cycleBench(test, "3.0.0+heater")
+	receive(test, application, "@hs,HOLD,37.000,37.00,1,1,0,0,fast,10,1800,0,")
+	application.calibrateZero()
+	if application.widgets.confirmOpen || len(link.sent) != 0 {
+		test.Fatalf("zeroing during a run: sent %q", link.sent)
+	}
+	receive(test, application, idleCalibrated)
+	application.calibrateZero()
+	if !application.widgets.confirmOpen || len(link.sent) != 0 {
+		test.Fatalf("no question first: sent %q", link.sent)
+	}
+	application.confirm()
+	if want := []string{"cal 0.0", "save", "cfg"}; !slices.Equal(link.sent, want) {
+		test.Errorf("sent %q\nwant %q", link.sent, want)
+	}
+}

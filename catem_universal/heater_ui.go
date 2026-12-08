@@ -18,12 +18,9 @@ import (
 	"gioui.org/widget/material"
 )
 
-// Widths of the right column: wider while the Heater tab shows the console,
-// whose lines are about 80 characters.
-const (
-	panelWidthDp       = 400
-	panelWidthHeaterDp = 560
-)
+// panelWidthDp is the right column's width on every tab: wide enough for the
+// Heater tab's console, whose lines are about 80 characters.
+const panelWidthDp = 560
 
 // heaterControls holds the widgets of the Heater and Settings tabs and of
 // the confirmation dialog.
@@ -32,7 +29,7 @@ type heaterControls struct {
 	control             controlWidgets
 	consoleList         widget.List
 	cycleSlot           widget.Clickable
-	cycleSlotHeater     widget.Clickable
+	clearConsole        widget.Clickable
 	board               BoardForm
 
 	confirmOpen, confirmFocus bool
@@ -58,11 +55,8 @@ func (application *App) heaterTabsShown() bool {
 	return application.connected && application.heaterFirmware()
 }
 
-// panelWidth is the right column's width in dp for the open tab.
+// panelWidth is the right column's width in dp, the same on every tab.
 func (application *App) panelWidth() int {
-	if application.widgets.panelTab == panelTabHeater {
-		return panelWidthHeaterDp
-	}
 	return panelWidthDp
 }
 
@@ -150,19 +144,15 @@ func (application *App) heaterSummary() (string, color.NRGBA) {
 	return strings.Join(parts, " · "), colour
 }
 
-// layoutHeaterTab: status and the cycle button, the control panel, then the
-// read-only console filling the rest.
+// layoutHeaterTab: the heater status, the control panel, then the read-only
+// console filling the rest. The cycle button is on the Acquisition tab only.
 func (application *App) layoutHeaterTab(gtx C) D {
-	widgets := application.widgets
 	summary, summaryColour := application.heaterSummary()
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
 			return application.card(gtx, "Heater", func(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(application.text(summary, summaryColour)),
-					layout.Rigid(func(gtx C) D { return application.cycleSlotButton(gtx, &widgets.cycleSlotHeater) }),
-				)
+				return application.text(summary, summaryColour)(gtx)
 			})
 		}),
 		layout.Rigid(func(gtx C) D {
@@ -191,23 +181,43 @@ func consoleColour(line ConsoleLine) color.NRGBA {
 // at the bottom; it follows new lines unless scrolled up. Read only: the
 // board is controlled with the buttons above.
 func (application *App) layoutConsole(gtx C) D {
+	widgets := application.widgets
+	for widgets.clearConsole.Clicked(gtx) {
+		application.console.Lines = nil
+	}
 	lines := application.console.Lines
 	return application.card(gtx, "", func(gtx C) D {
 		gtx.Constraints.Min = gtx.Constraints.Max
-		return material.List(application.theme, &application.widgets.consoleList).Layout(gtx, len(lines),
-			func(gtx C, index int) D {
-				line := lines[index]
-				direction := "<"
-				if line.Sent {
-					direction = ">"
-				}
-				label := material.Label(application.theme, unit.Sp(12),
-					line.Time.Format("15:04:05")+" "+direction+" "+line.Text)
-				label.Font.Typeface = monospaceTypeface
-				label.Color = consoleColour(line)
-				return label.Layout(gtx)
-			})
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
+					if len(lines) == 0 {
+						gtx = gtx.Disabled()
+					}
+					return application.smallButton(gtx, &widgets.clearConsole, "Clear terminal")
+				})
+			}),
+			layout.Flexed(1, func(gtx C) D { return application.layoutConsoleLines(gtx, lines) }),
+		)
 	})
+}
+
+// layoutConsoleLines draws the console's lines in its scrolling list.
+func (application *App) layoutConsoleLines(gtx C, lines []ConsoleLine) D {
+	gtx.Constraints.Min = gtx.Constraints.Max
+	return material.List(application.theme, &application.widgets.consoleList).Layout(gtx, len(lines),
+		func(gtx C, index int) D {
+			line := lines[index]
+			direction := "<"
+			if line.Sent {
+				direction = ">"
+			}
+			label := material.Label(application.theme, unit.Sp(12),
+				line.Time.Format("15:04:05")+" "+direction+" "+line.Text)
+			label.Font.Typeface = monospaceTypeface
+			label.Color = consoleColour(line)
+			return label.Layout(gtx)
+		})
 }
 
 // layoutBoardSettings: the Settings tab, the heater's settings as the board
