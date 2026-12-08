@@ -1,4 +1,7 @@
-// ADS1220 driver, see ads1220.h.
+// ADS1220 driver, see ads1220.h. Every access locks the shared bus, and the
+// wait for data ready does not hold the chip selected (and the bus locked)
+// for the whole conversion: it looks at DOUT/DRDY in short selected windows,
+// once per millisecond, so the heater's MAX31865 can be read in between.
 #include "ads1220.h"
 
 #include <string.h>
@@ -41,11 +44,13 @@ static uint32_t now_us(void) {
     return (uint32_t)esp_timer_get_time();
 }
 
-// Selects the ADC, clocks out the bytes and deselects it.
+// Locks the bus, selects the ADC, clocks out the bytes, deselects, unlocks.
 static void write_bytes(const uint8_t* bytes, size_t length) {
+    spi_bus_lock();
     spi_bus_select(CS_PIN);
     spi_bus_transfer(bytes, NULL, length);
     spi_bus_deselect(CS_PIN);
+    spi_bus_unlock();
 }
 
 static void send_cmd(uint8_t cmd) {
@@ -53,7 +58,7 @@ static void send_cmd(uint8_t cmd) {
 }
 
 static void write_reg(uint8_t reg, uint8_t value) {
-    uint8_t bytes[2] = {CMD_WREG | (reg << 2), value};
+    uint8_t bytes[2] = {(uint8_t)(CMD_WREG | (reg << 2)), value};
     write_bytes(bytes, 2);
 }
 
@@ -64,9 +69,11 @@ static void write_regs(const uint8_t regs[4]) {
 
 static void read_regs(uint8_t regs[4]) {
     uint8_t tx[5] = {CMD_RREG | 0x03, 0, 0, 0, 0}, rx[5];
+    spi_bus_lock();
     spi_bus_select(CS_PIN);
     spi_bus_transfer(tx, rx, 5);
     spi_bus_deselect(CS_PIN);
+    spi_bus_unlock();
     memcpy(regs, rx + 1, 4);
 }
 
@@ -74,27 +81,33 @@ void ads1220_powerdown(void) {
     send_cmd(CMD_POWERDOWN);
 }
 
-// Waits for DOUT/DRDY low with CS low, then reads with RDATA. The hold-off
-// stops a level left over from the previous read being taken as data ready.
-// Both waits yield in 1 ms steps so the other FreeRTOS tasks keep running.
+// Waits for DOUT/DRDY low, then reads with RDATA in the same selected
+// window. The hold-off stops a level left over from the previous read being
+// taken as data ready. Both waits yield in 1 ms steps with the bus free, so
+// the other FreeRTOS tasks (and the MAX31865) keep running. After a timeout
+// the data is read anyway, as before.
 bool ads1220_read_sample(int32_t* code) {
     while(now_us() - last_read_us < DRDY_HOLDOFF_US)
         vTaskDelay(1);
 
+    uint8_t tx[4] = {CMD_RDATA, 0, 0, 0}, rx[4];
     bool ready = false;
     uint32_t start_us = now_us();
-    spi_bus_select(CS_PIN);
-    while(now_us() - start_us < DRDY_TIMEOUT_US) {
-        if(spi_bus_miso_low()) {
-            ready = true;
+    for(;;) {
+        bool timed_out = now_us() - start_us >= DRDY_TIMEOUT_US;
+        spi_bus_lock();
+        spi_bus_select(CS_PIN);
+        if(spi_bus_miso_low()) ready = true;
+        if(ready || timed_out) {
+            spi_bus_transfer(tx, rx, 4);
+            spi_bus_deselect(CS_PIN);
+            spi_bus_unlock();
             break;
         }
+        spi_bus_deselect(CS_PIN);
+        spi_bus_unlock();
         vTaskDelay(1);
     }
-
-    uint8_t tx[4] = {CMD_RDATA, 0, 0, 0}, rx[4];
-    spi_bus_transfer(tx, rx, 4);
-    spi_bus_deselect(CS_PIN);
     last_read_us = now_us();
 
     int32_t value = ((int32_t)rx[1] << 16) | ((int32_t)rx[2] << 8) | rx[3];

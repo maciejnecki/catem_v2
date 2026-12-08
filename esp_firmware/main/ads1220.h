@@ -23,3 +23,4 @@ bool ads1220_read_sample(int32_t* code);
 // Switches to the temperature sensor for one conversion, then back to AIN0 - AIN1.
 // Takes about four conversion periods.
 float ads1220_read_temp(void);
+
