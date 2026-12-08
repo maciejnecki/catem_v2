@@ -1,0 +1,280 @@
+package main
+
+import (
+	"fmt"
+	"image/color"
+	"strconv"
+	"strings"
+
+	"gioui.org/layout"
+	"gioui.org/unit"
+	"gioui.org/widget"
+)
+
+// BoardOutputs is the board's @out line: the pump, the STAT LED and the red
+// and blue LEDs (J12, 0-100 %). The board never has red and blue on together.
+type BoardOutputs struct {
+	Pump, Stat bool
+	Red, Blue  int // %
+}
+
+// BoardProfile is one entry of @profiles.
+type BoardProfile struct {
+	ID   int
+	Name string
+}
+
+// parseOutputs reads @out,pump,stat,red,blue.
+func parseOutputs(fields []string) (PicoEvent, bool) {
+	if len(fields) != 5 {
+		return PicoEvent{}, false
+	}
+	var numbers [4]int
+	for index := range numbers {
+		value, err := strconv.Atoi(fields[1+index])
+		if err != nil || value < 0 || value > 100 {
+			return PicoEvent{}, false
+		}
+		numbers[index] = value
+	}
+	if numbers[0] > 1 || numbers[1] > 1 {
+		return PicoEvent{}, false
+	}
+	return PicoEvent{Kind: "outputs", Outputs: BoardOutputs{Pump: numbers[0] == 1, Stat: numbers[1] == 1,
+		Red: numbers[2], Blue: numbers[3]}}, true
+}
+
+// parseProfiles reads @profiles,id,name,id,name,...
+func parseProfiles(fields []string) (PicoEvent, bool) {
+	if len(fields) < 3 || len(fields)%2 != 1 {
+		return PicoEvent{}, false
+	}
+	var profiles []BoardProfile
+	for index := 1; index < len(fields); index += 2 {
+		id, err := strconv.Atoi(fields[index])
+		if err != nil {
+			return PicoEvent{}, false
+		}
+		profiles = append(profiles, BoardProfile{ID: id, Name: fields[index+1]})
+	}
+	return PicoEvent{Kind: "profiles", Profiles: profiles}, true
+}
+
+// boardOutput is one switchable output of the control panel: its command
+// and how to read its state from @out.
+type boardOutput struct {
+	command, label string
+	on             func(BoardOutputs) bool
+	colour         color.NRGBA
+}
+
+var boardOutputList = []boardOutput{
+	{command: "pump", label: "Pump", on: func(outputs BoardOutputs) bool { return outputs.Pump },
+		colour: color.NRGBA{R: 30, G: 130, B: 90, A: 255}},
+	{command: "red", label: "Red LED", on: func(outputs BoardOutputs) bool { return outputs.Red > 0 },
+		colour: color.NRGBA{R: 200, G: 40, B: 40, A: 255}},
+	{command: "blue", label: "Blue LED", on: func(outputs BoardOutputs) bool { return outputs.Blue > 0 },
+		colour: color.NRGBA{R: 40, G: 90, B: 210, A: 255}},
+}
+
+// toggleOutput switches one output: "pump on" / "pump off" from the state the
+// board last reported, the plain toggle while that is not known yet. The
+// board answers with @out, which updates the button.
+func (application *App) toggleOutput(index int) {
+	if !application.connected {
+		return
+	}
+	output := boardOutputList[index]
+	command := output.command
+	if application.outputsKnown {
+		if output.on(application.outputs) {
+			command += " off"
+		} else {
+			command += " on"
+		}
+	}
+	application.send(command)
+}
+
+// controlCommand is a plain button of the control panel.
+type controlCommand struct {
+	caption, command string
+	enabled          func(*App) bool
+}
+
+func always(*App) bool { return true }
+
+// controlCommands are the control panel's plain buttons, in order.
+var controlCommands = []controlCommand{
+	{caption: "Stop heater", command: "stop", enabled: func(application *App) bool {
+		return application.heaterKnown && application.heater.State != "IDLE" && application.heater.State != "FAULT"
+	}},
+	{caption: "Clear fault", command: "clearfault", enabled: func(application *App) bool {
+		return application.heaterKnown && application.heater.State == "FAULT"
+	}},
+	{caption: "Status", command: "status", enabled: always},
+	{caption: "Read sensors", command: "monitor", enabled: always},
+	{caption: "Drift", command: "drift", enabled: always},
+	{caption: "Profiles", command: "profile", enabled: always},
+}
+
+// pressControl runs a plain control button.
+func (application *App) pressControl(index int) {
+	control := controlCommands[index]
+	if !application.connected || !control.enabled(application) {
+		return
+	}
+	application.send(control.command)
+}
+
+// refreshBoard asks the board for everything the GUI shows.
+func (application *App) refreshBoard() {
+	for _, command := range []string{"hs", "cfg", "outs", "profs"} {
+		application.send(command)
+	}
+}
+
+// selectProfile asks before switching the board to another block profile:
+// the board loads that profile's settings and model.
+func (application *App) selectProfile(profile BoardProfile) {
+	if !application.heaterIdle() || application.cycleActive {
+		application.message = "The profile can be changed only while the heater is idle."
+		return
+	}
+	if application.boardConfig.ProfileID == profile.ID {
+		return
+	}
+	application.openConfirm("Switch block profile",
+		fmt.Sprintf("Switch to profile #%d %s? The board loads that block's settings and calibration; "+
+			"settings not applied in this tab are discarded.", profile.ID, profile.Name),
+		"Switch", func() {
+			application.send("profile " + strconv.Itoa(profile.ID))
+			application.message = fmt.Sprintf("Profile #%d %s selected.", profile.ID, profile.Name)
+		})
+}
+
+// controlWidgets are the control panel's buttons.
+type controlWidgets struct {
+	outputs  [3]widget.Clickable
+	commands [6]widget.Clickable
+	refresh  widget.Clickable
+	profiles []widget.Clickable
+}
+
+// layoutControlPanel: the outputs as on/off buttons, then the heater and
+// read-out commands, in rows.
+func (application *App) layoutControlPanel(gtx C) D {
+	widgets := &application.widgets.control
+	for index := range widgets.outputs {
+		for widgets.outputs[index].Clicked(gtx) {
+			application.toggleOutput(index)
+		}
+	}
+	for index := range widgets.commands {
+		for widgets.commands[index].Clicked(gtx) {
+			application.pressControl(index)
+		}
+	}
+	for widgets.refresh.Clicked(gtx) {
+		if application.connected {
+			application.refreshBoard()
+		}
+	}
+
+	var outputs []layout.FlexChild
+	for index, output := range boardOutputList {
+		outputs = append(outputs, layout.Rigid(func(gtx C) D {
+			caption, background := output.label+": ?", colourMuted
+			if application.outputsKnown {
+				if output.on(application.outputs) {
+					caption, background = output.label+": ON", output.colour
+				} else {
+					caption = output.label + ": off"
+				}
+			}
+			if !application.connected {
+				gtx = gtx.Disabled()
+			}
+			style := application.smallButtonStyle(&widgets.outputs[index], caption)
+			style.Background = background
+			return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, style.Layout)
+		}))
+	}
+
+	commandRow := func(from, to int, extra ...layout.FlexChild) layout.Widget {
+		return func(gtx C) D {
+			var buttons []layout.FlexChild
+			for index := from; index < to; index++ {
+				buttons = append(buttons, layout.Rigid(func(gtx C) D {
+					if !application.connected || !controlCommands[index].enabled(application) {
+						gtx = gtx.Disabled()
+					}
+					return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
+						return application.smallButton(gtx, &widgets.commands[index], controlCommands[index].caption)
+					})
+				}))
+			}
+			return layout.Flex{}.Layout(gtx, append(buttons, extra...)...)
+		}
+	}
+	refresh := layout.Rigid(func(gtx C) D {
+		if !application.connected {
+			gtx = gtx.Disabled()
+		}
+		return application.smallButton(gtx, &widgets.refresh, "Refresh")
+	})
+	row := func(widget layout.Widget) layout.FlexChild {
+		return layout.Rigid(func(gtx C) D { return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, widget) })
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		row(func(gtx C) D { return layout.Flex{}.Layout(gtx, outputs...) }),
+		row(commandRow(0, 2)),
+		row(commandRow(2, len(controlCommands), refresh)),
+	)
+}
+
+// layoutProfiles: one button per block profile, the active one highlighted.
+func (application *App) layoutProfiles(gtx C) D {
+	widgets := &application.widgets.control
+	if len(widgets.profiles) != len(application.profiles) {
+		widgets.profiles = make([]widget.Clickable, len(application.profiles))
+	}
+	for index := range widgets.profiles {
+		for widgets.profiles[index].Clicked(gtx) {
+			application.selectProfile(application.profiles[index])
+		}
+	}
+	if len(application.profiles) == 0 {
+		return application.text(fmt.Sprintf("Profile #%d %s", application.boardConfig.ProfileID,
+			application.boardConfig.ProfileName), colourMuted)(gtx)
+	}
+	free := application.heaterIdle() && !application.cycleActive
+	var buttons []layout.FlexChild
+	for index, profile := range application.profiles {
+		buttons = append(buttons, layout.Rigid(func(gtx C) D {
+			active := profile.ID == application.boardConfig.ProfileID
+			if !free && !active {
+				gtx = gtx.Disabled()
+			}
+			caption := strings.TrimSpace(profile.Name)
+			if caption == "" {
+				caption = "#" + strconv.Itoa(profile.ID)
+			}
+			style := application.smallButtonStyle(&widgets.profiles[index], caption)
+			if active {
+				style.Background = colourProcessed
+			} else {
+				style.Background = colourMuted
+			}
+			return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, style.Layout)
+		}))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(application.text("Block profile", colourMuted)),
+		layout.Rigid(func(gtx C) D {
+			return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{}.Layout(gtx, buttons...)
+			})
+		}),
+	)
+}

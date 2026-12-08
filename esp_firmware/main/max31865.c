@@ -1,70 +1,124 @@
-// MAX31865 driver, see max31865.h.
+// MAX31865 driver, see max31865.h. Each function follows Adafruit_MAX31865.cpp
+// (library 1.6) step for step.
 #include "max31865.h"
 
-#include <math.h>
-#include <string.h>
-
 #include "spi_bus.h"
+#include "timebase.h"
 
 #define CS_PIN SPI_PIN_CS_MAX31865
 
-#define REG_CONFIG 0x00
-#define REG_RTD    0x01
-#define REG_FAULT  0x07
-#define WRITE      0x80
+#define REG_CONFIG    0x00
+#define REG_RTD_MSB   0x01
+#define REG_HFAULT_MSB 0x03
+#define REG_HFAULT_LSB 0x04
+#define REG_LFAULT_MSB 0x05
+#define REG_LFAULT_LSB 0x06
+#define REG_FAULT_STATUS 0x07
+#define WRITE_BIT     0x80
 
-// Configuration bits; 2-wire is the 3-wire bit left at 0
-#define CONFIG_BIAS        0x80
-#define CONFIG_AUTO        0x40
-#define CONFIG_FAULT_CLEAR 0x02
-#define CONFIG_FILTER_50HZ 0x01
-#define CONFIG_RUN         (CONFIG_BIAS | CONFIG_AUTO | CONFIG_FILTER_50HZ)
+#define CONFIG_BIAS         0x80
+#define CONFIG_MODE_AUTO    0x40
+#define CONFIG_ONE_SHOT     0x20
+#define CONFIG_3WIRE        0x10
+#define CONFIG_FAULT_CLEAR  0x02
+#define CONFIG_FILTER_50HZ  0x01
 
-#define REFERENCE_OHM 4293.0f
-#define RTD_ZERO_OHM  1000.0f
+// Bias on, automatic fault detection (Adafruit MAX31865_FAULT_AUTO)
+#define CONFIG_FAULT_AUTO 0x84
 
-// Callendar-Van Dusen coefficients (IEC 60751)
-#define CVD_A 3.9083e-3f
-#define CVD_B -5.775e-7f
+// Keeps the wire-count and filter bits when the fault cycle is started
+#define CONFIG_KEEP_WIRES_FILTER 0x11
 
-static void write_config(uint8_t value) {
-    uint8_t tx[2] = {WRITE | REG_CONFIG, value};
+// Fault-cycle and one-shot bits, cleared together with a fault clear
+#define CONFIG_CYCLE_BITS 0x2C
+
+// Reads count (at most 3) registers from address on. The bus is locked for
+// this access only.
+static void read_registers(uint8_t address, uint8_t* values, uint8_t count) {
+    uint8_t transmit[4] = {(uint8_t)(address & 0x7F), 0, 0, 0}, receive[4] = {0, 0, 0, 0};
+    if(count > 3) count = 3;
+    spi_bus_lock();
     spi_bus_select(CS_PIN);
-    spi_bus_transfer(tx, NULL, 2);
+    spi_bus_transfer(transmit, receive, (size_t)count + 1);
     spi_bus_deselect(CS_PIN);
+    spi_bus_unlock();
+    for(uint8_t index = 0; index < count; index++)
+        values[index] = receive[index + 1];
 }
 
-// Reads count (at most 2) registers from reg on.
-static void read_regs(uint8_t reg, uint8_t* values, size_t count) {
-    uint8_t tx[3] = {reg, 0, 0}, rx[3];
+static uint8_t read_register8(uint8_t address) {
+    uint8_t value = 0;
+    read_registers(address, &value, 1);
+    return value;
+}
+
+static uint16_t read_register16(uint8_t address) {
+    uint8_t values[2] = {0, 0};
+    read_registers(address, values, 2);
+    return (uint16_t)((values[0] << 8) | values[1]);
+}
+
+// Writes one register. The bus is locked for this access only.
+static void write_register8(uint8_t address, uint8_t value) {
+    uint8_t transmit[2] = {(uint8_t)(address | WRITE_BIT), value};
+    spi_bus_lock();
     spi_bus_select(CS_PIN);
-    spi_bus_transfer(tx, rx, count + 1);
+    spi_bus_transfer(transmit, NULL, 2);
     spi_bus_deselect(CS_PIN);
-    memcpy(values, rx + 1, count);
+    spi_bus_unlock();
 }
 
-// The filter must not change during continuous conversion, so it is set with
-// conversion off first; any fault from power-up is cleared on the way.
-void max31865_start(void) {
-    write_config(CONFIG_BIAS | CONFIG_FILTER_50HZ);
-    write_config(CONFIG_RUN | CONFIG_FAULT_CLEAR);
+// Sets or clears bits in the configuration register.
+static void config_bits(uint8_t bits, bool on) {
+    uint8_t value = read_register8(REG_CONFIG);
+    if(on)
+        value |= bits;
+    else
+        value &= (uint8_t)~bits;
+    write_register8(REG_CONFIG, value);
 }
 
-// Resistance from the 15-bit ratio to the reference, then the temperature
-// from the Callendar-Van Dusen equation for T >= 0 °C, solved for T (below
-// 0 °C its missing C term is under 0.001 °C at -20 °C).
-float max31865_read(uint8_t* fault) {
-    uint8_t rtd[2];
-    read_regs(REG_RTD, rtd, 2);
-    uint16_t raw = (uint16_t)((rtd[0] << 8) | rtd[1]);
+void max31865_clear_fault(void) {
+    uint8_t value = read_register8(REG_CONFIG);
+    value &= (uint8_t)~CONFIG_CYCLE_BITS;
+    value |= CONFIG_FAULT_CLEAR;
+    write_register8(REG_CONFIG, value);
+}
 
-    *fault = 0;
-    if(raw & 1) {
-        read_regs(REG_FAULT, fault, 1);
-        write_config(CONFIG_RUN | CONFIG_FAULT_CLEAR);
-    }
+// 2-wire is the 3-wire bit cleared; fault thresholds 0 and FFFF never trip.
+void max31865_begin(void) {
+    config_bits(CONFIG_3WIRE, false);
+    config_bits(CONFIG_BIAS, false);
+    config_bits(CONFIG_MODE_AUTO, false);
+    write_register8(REG_LFAULT_LSB, 0x00);
+    write_register8(REG_LFAULT_MSB, 0x00);
+    write_register8(REG_HFAULT_LSB, 0xFF);
+    write_register8(REG_HFAULT_MSB, 0xFF);
+    max31865_clear_fault();
+}
 
-    float resistance = (float)(raw >> 1) / 32768.0f * REFERENCE_OHM;
-    float discriminant = CVD_A * CVD_A - 4.0f * CVD_B * (1.0f - resistance / RTD_ZERO_OHM);
-    return (-CVD_A + sqrtf(discriminant)) / (2.0f * CVD_B);
+uint16_t max31865_read_rtd(void) {
+    max31865_clear_fault();
+    config_bits(CONFIG_BIAS, true);
+    delay_ms(10);
+    config_bits(CONFIG_ONE_SHOT, true);
+    delay_ms(65);
+
+    uint16_t rtd = read_register16(REG_RTD_MSB);
+
+    config_bits(CONFIG_BIAS, false);
+
+    // The lowest bit is the fault flag
+    return rtd >> 1;
+}
+
+uint8_t max31865_read_fault(void) {
+    uint8_t value = read_register8(REG_CONFIG) & CONFIG_KEEP_WIRES_FILTER;
+    write_register8(REG_CONFIG, (uint8_t)(value | CONFIG_FAULT_AUTO));
+    delay_ms(1);
+    return read_register8(REG_FAULT_STATUS);
+}
+
+void max31865_enable_50hz(bool on) {
+    config_bits(CONFIG_FILTER_50HZ, on);
 }
