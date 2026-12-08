@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -19,9 +20,22 @@ type ConsoleLine struct {
 	Text string
 }
 
-// Console keeps the newest consoleLines lines, oldest first.
+// Display is the line as the terminal shows it and copies it:
+// "15:04:05 < text" from the board, "15:04:05 > command" sent.
+func (line ConsoleLine) Display() string {
+	direction := " < "
+	if line.Sent {
+		direction = " > "
+	}
+	return line.Time.Format("15:04:05") + direction + line.Text
+}
+
+// Console keeps the newest consoleLines lines, oldest first. Dropped counts
+// the lines removed from the front so far, so Dropped+index numbers a line
+// for as long as it is kept.
 type Console struct {
-	Lines []ConsoleLine
+	Lines   []ConsoleLine
+	Dropped int
 }
 
 // Add appends a line, dropping the oldest beyond consoleLines.
@@ -29,7 +43,25 @@ func (console *Console) Add(line ConsoleLine) {
 	console.Lines = append(console.Lines, line)
 	if excess := len(console.Lines) - consoleLines; excess > 0 {
 		console.Lines = append(console.Lines[:0], console.Lines[excess:]...)
+		console.Dropped += excess
 	}
+}
+
+// Clear removes every line; their numbers are not reused.
+func (console *Console) Clear() {
+	console.Dropped += len(console.Lines)
+	console.Lines = nil
+}
+
+// Text is lines from..to (indices into Lines, inclusive) as displayed, one
+// per text line, each ending in a newline.
+func (console *Console) Text(from, to int) string {
+	var text strings.Builder
+	for index := max(from, 0); index <= to && index < len(console.Lines); index++ {
+		text.WriteString(console.Lines[index].Display())
+		text.WriteByte('\n')
+	}
+	return text.String()
 }
 
 // consoleFlushInterval: the log is written to disk at least this often while

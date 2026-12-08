@@ -11,11 +11,13 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+	"golang.org/x/exp/shiny/materialdesign/icons"
 )
 
 // panelWidthDp is the right column's width on every tab: wide enough for the
@@ -30,6 +32,13 @@ type heaterControls struct {
 	consoleList         widget.List
 	cycleSlot           widget.Clickable
 	clearConsole        widget.Clickable
+	copyConsole         widget.Clickable
+	copySelected        widget.Clickable
+	copyIcon            *widget.Icon
+	consoleSelect       consoleSelection
+	consoleRows         []consoleRow
+	consoleTag          int
+	consoleDragging     bool
 	board               BoardForm
 
 	confirmOpen, confirmFocus bool
@@ -44,6 +53,7 @@ type heaterControls struct {
 func (widgets *heaterControls) initHeaterControls() {
 	widgets.consoleList.Axis = layout.Vertical
 	widgets.consoleList.ScrollToEnd = true
+	widgets.copyIcon, _ = widget.NewIcon(icons.ContentContentCopy)
 	for index := range widgets.board.editors {
 		widgets.board.editors[index].SingleLine = true
 	}
@@ -178,46 +188,199 @@ func consoleColour(line ConsoleLine) color.NRGBA {
 }
 
 // layoutConsole: every line that is not part of the sample stream, newest
-// at the bottom; it follows new lines unless scrolled up. Read only: the
-// board is controlled with the buttons above.
+// at the bottom; it follows new lines unless scrolled up or lines are
+// selected. Read only: the board is controlled with the buttons above. Lines
+// are selected with the mouse (press and drag, Shift+click to extend, Ctrl+A
+// for all) and copied with Ctrl+C or Copy selected; the icon copies all.
 func (application *App) layoutConsole(gtx C) D {
 	widgets := application.widgets
+	console := &application.console
 	for widgets.clearConsole.Clicked(gtx) {
-		application.console.Lines = nil
+		console.Clear()
+		widgets.consoleSelect = consoleSelection{}
 	}
-	lines := application.console.Lines
+	for widgets.copyConsole.Clicked(gtx) {
+		application.copyConsoleLines(gtx, 0, len(console.Lines)-1)
+	}
+	for widgets.copySelected.Clicked(gtx) {
+		application.copyConsoleSelection(gtx)
+	}
+	selected := widgets.consoleSelect.Count(console)
+	widgets.consoleList.ScrollToEnd = selected == 0
 	return application.card(gtx, "", func(gtx C) D {
 		gtx.Constraints.Min = gtx.Constraints.Max
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
-					if len(lines) == 0 {
-						gtx = gtx.Disabled()
-					}
-					return application.smallButton(gtx, &widgets.clearConsole, "Clear terminal")
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							if len(console.Lines) == 0 {
+								gtx = gtx.Disabled()
+							}
+							return application.smallButton(gtx, &widgets.clearConsole, "Clear terminal")
+						}),
+						layout.Rigid(func(gtx C) D {
+							if selected == 0 {
+								return D{}
+							}
+							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
+								return application.smallButton(gtx, &widgets.copySelected,
+									fmt.Sprintf("Copy selected (%d)", selected))
+							})
+						}),
+						layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Max.X, 0)} }),
+						layout.Rigid(func(gtx C) D {
+							if len(console.Lines) == 0 {
+								gtx = gtx.Disabled()
+							}
+							if widgets.copyIcon == nil {
+								return application.smallButton(gtx, &widgets.copyConsole, "Copy all")
+							}
+							button := material.IconButton(application.theme, &widgets.copyConsole, widgets.copyIcon,
+								"Copy the whole terminal")
+							button.Size = unit.Dp(18)
+							button.Inset = layout.UniformInset(unit.Dp(5))
+							button.Background = color.NRGBA{R: 228, G: 232, B: 238, A: 255}
+							button.Color = color.NRGBA{R: 60, G: 66, B: 76, A: 255}
+							return button.Layout(gtx)
+						}),
+					)
 				})
 			}),
-			layout.Flexed(1, func(gtx C) D { return application.layoutConsoleLines(gtx, lines) }),
+			layout.Flexed(1, application.layoutConsoleLines),
 		)
 	})
 }
 
-// layoutConsoleLines draws the console's lines in its scrolling list.
-func (application *App) layoutConsoleLines(gtx C, lines []ConsoleLine) D {
+// colourSelected is the background of selected terminal lines.
+var colourSelected = color.NRGBA{R: 200, G: 220, B: 250, A: 255}
+
+// layoutConsoleLines draws the console's lines in its scrolling list, the
+// selected ones on a light blue background, and remembers where each
+// visible line went for the next frame's mouse input.
+func (application *App) layoutConsoleLines(gtx C) D {
+	widgets := application.widgets
+	console := &application.console
 	gtx.Constraints.Min = gtx.Constraints.Max
-	return material.List(application.theme, &application.widgets.consoleList).Layout(gtx, len(lines),
+	size := gtx.Constraints.Max
+	application.consoleInput(gtx, size.X)
+
+	area := clip.Rect{Max: size}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &widgets.consoleTag)
+	heights := make(map[int]int)
+	dims := material.List(application.theme, &widgets.consoleList).Layout(gtx, len(console.Lines),
 		func(gtx C, index int) D {
-			line := lines[index]
-			direction := "<"
-			if line.Sent {
-				direction = ">"
-			}
-			label := material.Label(application.theme, unit.Sp(12),
-				line.Time.Format("15:04:05")+" "+direction+" "+line.Text)
+			line := console.Lines[index]
+			label := material.Label(application.theme, unit.Sp(12), line.Display())
 			label.Font.Typeface = monospaceTypeface
 			label.Color = consoleColour(line)
-			return label.Layout(gtx)
+			macro := op.Record(gtx.Ops)
+			dims := label.Layout(gtx)
+			call := macro.Stop()
+			if widgets.consoleSelect.Contains(console, index) {
+				paint.FillShape(gtx.Ops, colourSelected,
+					clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, dims.Size.Y)}.Op())
+			}
+			call.Add(gtx.Ops)
+			heights[index] = dims.Size.Y
+			return dims
 		})
+	area.Pop()
+	widgets.consoleRows = consoleRows(widgets.consoleList.Position.First, widgets.consoleList.Position.Offset, heights)
+	return dims
+}
+
+// consoleInput handles the mouse and the keys of the terminal: selecting
+// lines, Ctrl+C, Ctrl+A and Escape. width is the list's width, for keeping
+// presses on its scrollbar out of the selection.
+func (application *App) consoleInput(gtx C, width int) {
+	widgets := application.widgets
+	console := &application.console
+	tag := &widgets.consoleTag
+	for {
+		received, ok := gtx.Event(
+			pointer.Filter{Target: tag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel},
+			key.Filter{Focus: tag, Name: "C", Required: key.ModShortcut},
+			key.Filter{Focus: tag, Name: "A", Required: key.ModShortcut},
+			key.Filter{Focus: tag, Name: key.NameEscape},
+		)
+		if !ok {
+			return
+		}
+		switch received := received.(type) {
+		case pointer.Event:
+			application.consolePointer(gtx, received, width)
+		case key.Event:
+			if received.State != key.Press {
+				continue
+			}
+			switch received.Name {
+			case "C":
+				application.copyConsoleSelection(gtx)
+			case "A":
+				if len(console.Lines) > 0 {
+					widgets.consoleSelect = consoleSelection{anchor: console.Dropped,
+						end: console.Dropped + len(console.Lines) - 1, active: true}
+				}
+			case key.NameEscape:
+				widgets.consoleSelect = consoleSelection{}
+			}
+		}
+	}
+}
+
+// consolePointer: a press on a line selects it (Shift+press extends the
+// selection to it), dragging moves the selection's end, a press below the
+// last line clears it.
+func (application *App) consolePointer(gtx C, received pointer.Event, width int) {
+	widgets := application.widgets
+	console := &application.console
+	switch received.Kind {
+	case pointer.Press:
+		widgets.consoleDragging = false
+		if received.Buttons != pointer.ButtonPrimary || received.Position.X >= float32(width-gtx.Dp(12)) {
+			return
+		}
+		gtx.Execute(key.FocusCmd{Tag: &widgets.consoleTag})
+		index, below, ok := rowAt(widgets.consoleRows, int(received.Position.Y))
+		if !ok || below {
+			widgets.consoleSelect = consoleSelection{}
+			return
+		}
+		number := console.Dropped + index
+		if received.Modifiers.Contain(key.ModShift) && widgets.consoleSelect.active {
+			widgets.consoleSelect.end = number
+		} else {
+			widgets.consoleSelect = consoleSelection{anchor: number, end: number, active: true}
+		}
+		widgets.consoleDragging = true
+	case pointer.Drag:
+		if !widgets.consoleDragging {
+			return
+		}
+		if index, _, ok := rowAt(widgets.consoleRows, int(received.Position.Y)); ok {
+			widgets.consoleSelect.end = console.Dropped + index
+		}
+	case pointer.Release, pointer.Cancel:
+		widgets.consoleDragging = false
+	}
+}
+
+// copyConsoleLines copies lines from..to of the terminal to the clipboard.
+func (application *App) copyConsoleLines(gtx C, from, to int) {
+	text := application.console.Text(from, to)
+	if text == "" {
+		return
+	}
+	copyToClipboard(gtx, text)
+	application.message = fmt.Sprintf("Copied %d terminal lines.", strings.Count(text, "\n"))
+}
+
+// copyConsoleSelection copies the selected terminal lines.
+func (application *App) copyConsoleSelection(gtx C) {
+	if from, to, ok := application.widgets.consoleSelect.Range(&application.console); ok {
+		application.copyConsoleLines(gtx, from, to)
+	}
 }
 
 // layoutBoardSettings: the Settings tab, the heater's settings as the board
