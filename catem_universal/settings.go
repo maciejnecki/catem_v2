@@ -7,7 +7,9 @@ import (
 )
 
 // AppSettings is everything the user sets, saved as universal_settings.json
-// in the data folder.
+// in the data folder. ShowProcessed is the Filtered trace on screen and
+// ShowDetectorDerived / ShowS9705Derived the Processed traces (see the naming
+// note in derived.go).
 type AppSettings struct {
 	Processing    ProcessingSettings `json:"processing"`
 	TimedSeconds  float64            `json:"timed_s"`
@@ -25,6 +27,13 @@ type AppSettings struct {
 	ShowS9705     bool               `json:"show_s9705"`
 	S9705GateSec  float64            `json:"s9705_gate_s"`
 
+	ShowDetectorDerived bool            `json:"show_detector_derived"`
+	ShowS9705Derived    bool            `json:"show_s9705_derived"`
+	Derived             DerivedSettings `json:"derived"`
+
+	PeriodicTemp        bool    `json:"periodic_adc_temp"`
+	PeriodicTempSeconds float64 `json:"periodic_adc_temp_s"`
+
 	AutoMode          bool    `json:"auto_mode"`
 	AutoSettleSeconds float64 `json:"auto_settle_s"`
 	AutoReads         int     `json:"auto_reads"`
@@ -36,7 +45,10 @@ type AppSettings struct {
 // average, 20 s timed averages, stable when the drift over the timed length
 // is below 1 noise sd, heatmap off with a 5 % CV flag, 2 min view; manual
 // timed averages, with automatic acquisition set to 3 reads, no settle time
-// and no break; both sensors on the graph, the S9705 over a 10 s gate.
+// and no break; both sensors on the graph, the S9705 over a 10 s gate;
+// Processed traces off, as the rate of change by a 10 s trailing slope per
+// minute; periodic ADC
+// temperature readings off, every minute when turned on.
 func defaultSettings() AppSettings {
 	return AppSettings{
 		Processing: ProcessingSettings{
@@ -57,7 +69,10 @@ func defaultSettings() AppSettings {
 		ShowDetector:  true,
 		ShowS9705:     true,
 		S9705GateSec:  10,
-		AutoReads:     3,
+		Derived: DerivedSettings{Kind: DerivedRate, Method: RateTrailing, WindowSeconds: 10,
+			Unit: RatePerMinute},
+		PeriodicTempSeconds: 60,
+		AutoReads:           3,
 	}
 }
 
@@ -110,6 +125,7 @@ var (
 	ladderGateSeconds   = []float64{1, 2, 5, 10, 20, 60}
 	ladderDelaySeconds  = []float64{0, 1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600}
 	ladderReadCount     = []float64{1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50}
+	ladderTempInterval  = []float64{10, 30, 60, 120, 300, 600, 900, 1800, 3600}
 )
 
 // stepLadder returns the ladder value after (direction +1) or before (-1)

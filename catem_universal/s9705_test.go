@@ -60,7 +60,7 @@ func TestS9705Counts(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	for _, want := range []string{"\n0,0.00,1000,35.7389,-,,4294967287,\n", "\n400,20.00,1000,35.7389,-,,,\n"} {
+	for _, want := range []string{"\n0,0.00,1000,35.7389,-,,,4294967287,\n", "\n400,20.00,1000,35.7389,-,,,,\n"} {
 		if !strings.Contains(string(content), want) {
 			test.Fatalf("raw file lacks %q", want)
 		}
@@ -85,7 +85,7 @@ func TestNoDetectorSample(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	if !strings.Contains(string(content), "\n0,0.00,,,X,,1892,\n") {
+	if !strings.Contains(string(content), "\n0,0.00,,,X,,,1892,\n") {
 		test.Fatalf("raw file lacks the X row:\n%s", content)
 	}
 }

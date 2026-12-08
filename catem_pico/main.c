@@ -1,16 +1,22 @@
 // CATEM Pico firmware: streams every ADS1220 conversion over USB serial to
-// catem_universal, which does all processing and recording.
+// catem_universal, which does all processing and recording, with the S9705
+// light-to-frequency converter's edge count with every conversion.
 //
 // Commands (one per line):
 //   state   -> @state,<idle|cont>,<version>
 //   cont    -> @temp,<C>, then streaming; @err,adc,<regs> if the ADC setup fails
 //   stop    ends streaming
+//   temp    -> @temp,<C> while streaming: one conversion of the ADC's
+//              temperature sensor, so the next sample comes late (flag G);
+//              @err,idle when not streaming
 //   check   -> @check,<reset regs>,<config regs>,PASS|FAIL,temp,samples,
 //              timeouts,dt_min_ms,dt_max_ms,mean_code,sd_code
 // Errors: @err,busy,<state> (cont or check while streaming), @err,unknown,
 // @err,long (a line over 95 characters, discarded whole).
 //
 // While streaming:
+//   @f,n,count                 every conversion, before its @v: S9705 rising edges
+//                              since cont, a 32-bit total that wraps (s9705.h)
 //   @v,n,code,flag             every conversion; flag - normal, T DRDY timeout, G gap
 //   @s,gaps,timeouts,dropped   once per second
 //
@@ -23,11 +29,12 @@
 #include <string.h>
 
 #include "ads1220.h"
+#include "s9705.h"
 #include "pico/stdio_usb.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
 
-#define VERSION       "2.0.1"
+#define VERSION       "2.2.0"
 #define SAMPLES_PER_S 20
 
 // A conversion later than this after the previous one is flagged 'G'
@@ -111,15 +118,28 @@ static bool adc_start(void) {
     return false;
 }
 
-// Starts streaming with fresh counters; the board temperature goes first.
+// Starts streaming with fresh counters (the S9705 count too); the board
+// temperature goes first.
 static void cmd_cont(void) {
     if(!adc_start()) return;
+    s9705_clear();
     sample_count = 0;
     gaps = 0;
     timeouts = 0;
     dropped = 0;
     reply("@temp,%.2f", (double)ads1220_read_temp());
     state = StateCont;
+}
+
+// Reads the board temperature while streaming: the ADC converts its
+// temperature sensor once and goes back to the light detector, so the next
+// sample comes late and is flagged G.
+static void cmd_temp(void) {
+    if(state != StateCont) {
+        reply("@err,idle");
+        return;
+    }
+    reply("@temp,%.2f", (double)ads1220_read_temp());
 }
 
 // Ends streaming and stops the ADC.
@@ -179,6 +199,8 @@ static void command(const char* line) {
         reply("@state,%s,%s", state_names[state], VERSION);
     } else if(strcmp(line, "stop") == 0) {
         cmd_stop();
+    } else if(strcmp(line, "temp") == 0) {
+        cmd_temp();
     } else if(starts_adc && state != StateIdle) {
         reply("@err,busy,%s", state_names[state]);
     } else if(strcmp(line, "cont") == 0) {
@@ -217,11 +239,13 @@ static void poll_commands(void) {
 // Reads one conversion and sends it with its flag: 'T' for a DRDY timeout
 // (the data is read anyway), 'G' if it came more than GAP_MS after the
 // previous one. A timeout is usually late as well; it is flagged 'T' only.
+// The S9705 count is taken with each conversion and sent just before it.
 // The counters follow once per second.
 static void sample_step(void) {
     int32_t code;
     bool ready = ads1220_read_sample(&code);
     uint32_t sample_ms = now_ms();
+    uint32_t edges = s9705_count();
 
     char flag = '-';
     if(!ready) {
@@ -233,6 +257,7 @@ static void sample_step(void) {
     }
     last_sample_ms = sample_ms;
 
+    reply("@f,%lu,%lu", (unsigned long)sample_count, (unsigned long)edges);
     reply("@v,%lu,%ld,%c", (unsigned long)sample_count, (long)code, flag);
     sample_count++;
     if(sample_count % SAMPLES_PER_S == 0)
@@ -250,6 +275,7 @@ int main(void) {
 
     ads1220_init();
     ads1220_powerdown();
+    s9705_init();
 
     // Commands, then one conversion while streaming
     for(;;) {

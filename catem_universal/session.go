@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,12 +35,25 @@ type TimedResult struct {
 	Note          string
 }
 
-// UserFlag is an event the user marked: its text and the session sample that
-// carries it.
+// UserFlag is a marked event: its text and the session sample that carries
+// it, with the ADC temperature taken for it (NaN when none came). Besides the
+// user's flags, the start, the stop and each periodic temperature reading
+// are marked the same way (Session.TempMarks).
 type UserFlag struct {
 	Index int
 	Text  string
+	TempC float64
 }
+
+// tempWait is how long marks wait for their ADC temperature reading before
+// they are written without one.
+const tempWait = time.Second
+
+// Labels of the start and stop marks.
+const (
+	markStart = "start"
+	markStop  = "stop"
+)
 
 // Session is one acquisition from Start to Stop: every conversion in fA,
 // indexed from the session start (NaN = missing), its raw CSV, the user
@@ -48,7 +62,8 @@ type UserFlag struct {
 // review rather than an acquisition. RTD is the latest mainboard RTD reading
 // as shown on screen (ESP32-C6 only; empty without one). S9705 holds the
 // S9705 edge count at every sample, counted from the session start (NaN =
-// none; ESP32-C6 only).
+// none; ESP32-C6 only). TempMarks are the start, stop and periodic ADC
+// temperature marks, apart from the user's Flags.
 type Session struct {
 	Active     bool
 	StartTime  time.Time
@@ -64,12 +79,16 @@ type Session struct {
 	Timed      []TimedResult
 	Pending    *TimedResult
 	Flags      []UserFlag
+	TempMarks  []UserFlag
 	OpenedPath string
 	RTD        string
 	S9705      []float64
 
 	directory      string
 	pendingFlags   []string
+	pendingMarks   []string
+	tempRequested  time.Time
+	tempReading    float64
 	pendingRTD     string
 	pendingCount   *s9705Reading
 	countTotal     uint64
@@ -136,7 +155,9 @@ func createExclusive(directory, prefix string, start time.Time, testName string)
 // Start begins a new session named testName and its raw CSV in directory.
 // An empty directory (simulation) saves no files.
 func (session *Session) Start(directory, testName string) error {
-	*session = Session{directory: directory, StartTime: time.Now(), TestName: testName, TempC: math.NaN()}
+	*session = Session{directory: directory, StartTime: time.Now(), TestName: testName, TempC: math.NaN(),
+		tempReading: math.NaN()}
+	session.awaitTemp(markStart)
 	if directory == "" {
 		session.Active = true
 		return nil
@@ -151,7 +172,7 @@ func (session *Session) Start(directory, testName string) error {
 	session.rawFile, session.RawName = file, name
 	session.rawWriter = bufio.NewWriter(file)
 	fmt.Fprintf(session.rawWriter, "# CATEM universal raw stream\n# start,%s\n# test,%s\n# fa_per_code,%.9f\n"+
-		"n,t_s,code,fA,adc_flag,rtd_C,s9705_count,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
+		"n,t_s,code,fA,adc_flag,rtd_C,adc_temp_C,s9705_count,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
 	session.Active = true
 	return nil
 }
@@ -173,14 +194,21 @@ func (session *Session) Restart(directory, testName string) error {
 		fmt.Fprintf(session.rawWriter, "# continues,%s\n", previousName)
 	}
 	if !math.IsNaN(temp) {
-		session.SetTemp(temp)
+		session.recordBoardTemp(temp)
 	}
 	session.RTD = rtd
 	return nil
 }
 
-// Stop ends the session and closes its files; the data stays for viewing.
+// Stop ends the session and closes its files; the data stays for viewing. A
+// stop mark still waiting for its temperature is placed on the last sample
+// without one.
 func (session *Session) Stop() {
+	if slices.Contains(session.pendingMarks, markStop) && len(session.Raw) > 0 {
+		session.TempMarks = append(session.TempMarks, UserFlag{Index: len(session.Raw) - 1, Text: markStop,
+			TempC: math.NaN()})
+	}
+	session.pendingMarks, session.pendingFlags, session.tempRequested = nil, nil, time.Time{}
 	if session.rawWriter != nil {
 		session.writeFailure(session.rawWriter.Flush())
 		session.rawFile.Close()
@@ -201,14 +229,74 @@ func (session *Session) writeFailure(err error) {
 	}
 }
 
-// SetTemp records the board temperature the Pico reports when streaming starts.
+// SetTemp takes an ADC temperature reading (sent when streaming starts and
+// on each "temp" command): the next sample carries it in adc_temp_C, with
+// the marks waiting for it. The first one is also the session's board
+// temperature.
 func (session *Session) SetTemp(temp float64) {
-	if math.IsNaN(session.TempC) {
-		session.TempC = temp
+	session.recordBoardTemp(temp)
+	session.tempReading = temp
+}
+
+// recordBoardTemp keeps the session's first board temperature and writes it
+// as the raw file's "# temp_C" line.
+func (session *Session) recordBoardTemp(temp float64) {
+	if !math.IsNaN(session.TempC) {
+		return
 	}
+	session.TempC = temp
 	if session.rawWriter != nil {
 		fmt.Fprintf(session.rawWriter, "# temp_C,%.2f\n", temp)
 	}
+}
+
+// awaitTemp adds a mark (markStart, markStop, or "" for a periodic reading)
+// that waits for the next ADC temperature, and reports whether a reading has
+// to be asked for: false when one already is.
+func (session *Session) awaitTemp(label string) bool {
+	session.pendingMarks = append(session.pendingMarks, label)
+	return session.startTempWait()
+}
+
+// startTempWait starts the wait for an ADC temperature unless one is under
+// way, and reports whether it started.
+func (session *Session) startTempWait() bool {
+	if !session.tempRequested.IsZero() {
+		return false
+	}
+	session.tempRequested = time.Now()
+	return true
+}
+
+// RequestTemp marks a periodic ADC temperature reading while acquiring and
+// reports whether the reading has to be asked for.
+func (session *Session) RequestTemp() bool {
+	return session.Active && session.awaitTemp("")
+}
+
+// RequestStop marks the stop while acquiring and reports whether its ADC
+// temperature has to be asked for; the stop itself waits for StopReady.
+func (session *Session) RequestStop() bool {
+	return session.Active && !slices.Contains(session.pendingMarks, markStop) && session.awaitTemp(markStop)
+}
+
+// StopReady reports whether no stop mark waits for its temperature any more.
+func (session *Session) StopReady() bool {
+	return !slices.Contains(session.pendingMarks, markStop)
+}
+
+// takeTemp is, once the awaited ADC temperature came or tempWait passed (or
+// a reading came unasked), the temperature for this sample (NaN when none
+// came), with the marks that waited for it; due is false while waiting.
+func (session *Session) takeTemp(now time.Time) (temp float64, marks, flags []string, due bool) {
+	timedOut := !session.tempRequested.IsZero() && now.Sub(session.tempRequested) >= tempWait
+	if math.IsNaN(session.tempReading) && !timedOut {
+		return math.NaN(), nil, nil, false
+	}
+	temp, marks, flags = session.tempReading, session.pendingMarks, session.pendingFlags
+	session.tempReading, session.pendingMarks, session.pendingFlags = math.NaN(), nil, nil
+	session.tempRequested = time.Time{}
+	return temp, marks, flags, true
 }
 
 // SetRTD takes a mainboard RTD reading, which the ESP32-C6 sends just before
@@ -300,17 +388,29 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 	countField, count := session.takeS9705Count(sample, restarted)
 	session.S9705 = append(session.S9705, count)
 
-	// The first sample after one or more flags carries their text
-	flagField := ""
-	if session.pendingFlags != nil {
-		flagText := strings.Join(session.pendingFlags, "; ")
-		session.Flags = append(session.Flags, UserFlag{Index: int(index), Text: flagText})
-		session.pendingFlags = nil
-		flagField = csvText(flagText)
+	// The first sample after an ADC temperature reading (or after tempWait
+	// without the one awaited) carries it, with the flags and marks that
+	// waited for it; flags share one entry, their texts joined with "; "
+	flagField, tempField := "", ""
+	if temp, marks, flags, due := session.takeTemp(now); due {
+		if !math.IsNaN(temp) {
+			tempField = fmt.Sprintf("%.2f", temp)
+		}
+		if flags != nil {
+			flagText := strings.Join(flags, "; ")
+			session.Flags = append(session.Flags, UserFlag{Index: int(index), Text: flagText, TempC: temp})
+			flagField = csvText(flagText)
+		}
+		if marks == nil && flags == nil {
+			marks = []string{""}
+		}
+		for _, label := range marks {
+			session.TempMarks = append(session.TempMarks, UserFlag{Index: int(index), Text: label, TempC: temp})
+		}
 	}
 	if session.rawWriter != nil {
-		fmt.Fprintf(session.rawWriter, "%d,%.2f,%s,%s,%s,%s,%s,%s\n", index, float64(index)/samplesPerSecond,
-			codeField, currentField, adcFlag, session.pendingRTD, countField, flagField)
+		fmt.Fprintf(session.rawWriter, "%d,%.2f,%s,%s,%s,%s,%s,%s,%s\n", index, float64(index)/samplesPerSecond,
+			codeField, currentField, adcFlag, session.pendingRTD, tempField, countField, flagField)
 		if now.Sub(session.lastFlush) >= time.Second {
 			session.writeFailure(session.rawWriter.Flush())
 			session.lastFlush = now
@@ -319,13 +419,17 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 	session.pendingRTD = ""
 }
 
-// AddFlag marks a user event while acquiring. The next sample carries text
-// in the raw file's flag column and on the graph; flags added before that
+// AddFlag marks a user event while acquiring and reports whether its ADC
+// temperature has to be asked for. The first sample after the reading (or
+// after tempWait without it) carries text in the raw file's flag column, the
+// temperature in adc_temp_C, and both on the graph; flags added before that
 // sample share it, joined with "; ".
-func (session *Session) AddFlag(text string) {
-	if session.Active {
-		session.pendingFlags = append(session.pendingFlags, text)
+func (session *Session) AddFlag(text string) bool {
+	if !session.Active {
+		return false
 	}
+	session.pendingFlags = append(session.pendingFlags, text)
+	return session.startTempWait()
 }
 
 // StartTimed begins a timed average with the next sample.
@@ -439,9 +543,9 @@ func (session *Session) writeTimedHeader(file *os.File) error {
 	}
 	_, err := fmt.Fprintf(file, "# CATEM universal timed average\n# session_start,%s\n# test,%s\n# raw_file,%s\n"+
 		"# temp_start_C,%s\n# fa_per_code,%.9f\n%s"+
-		"# kept = raw samples left after rejection; processed = after the whole processing chain\n"+
+		"# kept = raw samples left after rejection; filtered = after the whole filter chain\n"+
 		"number,start,start_s,len_s,mean_kept_fA,sd_kept_fA,used,rejected,missing,"+
-		"mean_processed_fA,sd_processed_fA,s9705_hz,processing,note\n",
+		"mean_filtered_fA,sd_filtered_fA,s9705_hz,processing,note\n",
 		session.StartTime.Format("2006-01-02 15:04:05"), session.TestName, session.RawName,
 		csvNumber(session.TempC, 2), femtoampsPerCode, comments)
 	return err

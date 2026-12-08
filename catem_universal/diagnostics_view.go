@@ -232,7 +232,7 @@ func drawAllan(gtx C, theme *material.Theme, diagnostics Diagnostics, timedSecon
 	legend := []struct {
 		colour color.NRGBA
 		text   string
-	}{{colourKept, "kept raw"}, {colourProcessed, "processed"}, {colourReference, "white noise (slope −½)"}}
+	}{{colourKept, "kept raw"}, {colourProcessed, "filtered"}, {colourReference, "white noise (slope −½)"}}
 	legendX := float32(area.rect.Max.X)
 	legendY := float32(area.rect.Min.Y - gtx.Dp(22))
 	for index := len(legend) - 1; index >= 0; index-- {

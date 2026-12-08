@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"math"
 	"runtime"
+	"slices"
 	"time"
 
 	"gioui.org/f32"
@@ -67,6 +68,9 @@ type controls struct {
 	showRaw, showRejected, showProcessed        widget.Bool
 	showBaseline, showTimed, showMinMax         widget.Bool
 	showDetector, showS9705                     widget.Bool
+	showDetectorDerived, showS9705Derived       widget.Bool
+	derivedKind, derivedMethod, derivedUnit     widget.Enum
+	derivedWindow                               stepper
 	tracesButton                                widget.Clickable
 	tracesOpen                                  bool
 	tracesScrim, tracesPanel                    int
@@ -74,8 +78,10 @@ type controls struct {
 	stageRows                                   []*stageRow
 	addStage                                    map[StageKind]*widget.Clickable
 	filterList, acquisitionList                 widget.List
+	processingList                              widget.List
 	resultsList, mainList                       widget.List
 	filterTab, acquisitionTab                   widget.Clickable
+	processingTab                               widget.Clickable
 	panelTab                                    string
 	toolbarList                                 layout.List
 	resultsShown                                int
@@ -85,7 +91,8 @@ type controls struct {
 	autoMode                                    widget.Enum
 	autoSettle, autoReads, autoBreak            stepper
 	testName                                    widget.Editor
-	dialogAuto                                  widget.Bool
+	dialogAuto, dialogTemp                      widget.Bool
+	tempInterval                                stepper
 	dialogStart, dialogCancel                   widget.Clickable
 	dialogOpen, dialogFocus                     bool
 	dialogScrim                                 int
@@ -102,6 +109,7 @@ const s9705DisplaySamples = 10 * samplesPerSecond
 const (
 	panelTabFilters     = "filters"
 	panelTabAcquisition = "acquisition"
+	panelTabProcessing  = "processing"
 )
 
 // Timed-average modes (values of the mode radio buttons).
@@ -126,6 +134,12 @@ func newControls(settings AppSettings) *controls {
 	widgets.showMinMax.Value = settings.ShowMinMax
 	widgets.showDetector.Value = settings.ShowDetector
 	widgets.showS9705.Value = settings.ShowS9705
+	widgets.showDetectorDerived.Value = settings.ShowDetectorDerived
+	widgets.showS9705Derived.Value = settings.ShowS9705Derived
+	widgets.dialogTemp.Value = settings.PeriodicTemp
+	widgets.derivedKind.Value = string(settings.Derived.Kind)
+	widgets.derivedMethod.Value = string(settings.Derived.Method)
+	widgets.derivedUnit.Value = string(settings.Derived.Unit)
 	widgets.autoMode.Value = timedModeManual
 	if settings.AutoMode {
 		widgets.autoMode.Value = timedModeAuto
@@ -134,6 +148,7 @@ func newControls(settings AppSettings) *controls {
 	widgets.flagText = widget.Editor{SingleLine: true, Submit: true}
 	widgets.filterList.Axis = layout.Vertical
 	widgets.acquisitionList.Axis = layout.Vertical
+	widgets.processingList.Axis = layout.Vertical
 	widgets.panelTab = panelTabAcquisition
 	widgets.resultsList.Axis = layout.Vertical
 	widgets.mainList.Axis = layout.Vertical
@@ -581,34 +596,48 @@ func (application *App) layoutMain(gtx C) D {
 		func(gtx C, index int) D { return sections[index](gtx) })
 }
 
-// graphData gathers the series and flags for the graph.
+// graphData gathers the series and flags for the graph; each Processed trace
+// is only calculated while it is shown.
 func (application *App) graphData() GraphData {
 	settings := application.settings
 	result := application.processor.result
 	session := &application.session
 	gate := secondsToSamples(settings.S9705GateSec)
 	s9705Hz := application.s9705Trace.update(session.S9705, gate, session.StartTime)
+	var detectorDerived, s9705Derived []float64
+	if settings.ShowDetector && settings.ShowDetectorDerived {
+		detectorDerived = derivedTrace(result.processed, settings.Derived)
+	}
+	if settings.ShowS9705 && settings.ShowS9705Derived {
+		s9705Derived = derivedTrace(s9705Hz, settings.Derived)
+	}
 	return GraphData{
-		Raw:             application.session.Raw,
-		Kept:            result.kept,
-		Processed:       result.processed,
-		Baseline:        result.baseline,
-		Rejected:        result.rejected,
-		Timed:           application.session.Timed,
-		Pending:         application.session.Pending,
-		Flags:           application.session.Flags,
-		ProvisionalFrom: application.processor.ProvisionalFrom(settings.Processing),
-		SpanSeconds:     settings.SpanSeconds,
-		ShowRaw:         settings.ShowRaw,
-		ShowRejected:    settings.ShowRejected,
-		ShowProcessed:   settings.ShowProcessed,
-		ShowBaseline:    settings.ShowBaseline,
-		ShowTimed:       settings.ShowTimed,
-		ShowMinMax:      settings.ShowMinMax,
-		S9705Hz:         s9705Hz,
-		HasS9705:        application.s9705Trace.found,
-		ShowDetector:    settings.ShowDetector,
-		ShowS9705:       settings.ShowS9705,
+		Raw:                 application.session.Raw,
+		Kept:                result.kept,
+		Processed:           result.processed,
+		Baseline:            result.baseline,
+		Rejected:            result.rejected,
+		Timed:               application.session.Timed,
+		Pending:             application.session.Pending,
+		Flags:               slices.Concat(application.session.Flags, application.session.TempMarks),
+		ProvisionalFrom:     application.processor.ProvisionalFrom(settings.Processing),
+		SpanSeconds:         settings.SpanSeconds,
+		ShowRaw:             settings.ShowRaw,
+		ShowRejected:        settings.ShowRejected,
+		ShowProcessed:       settings.ShowProcessed,
+		ShowBaseline:        settings.ShowBaseline,
+		ShowTimed:           settings.ShowTimed,
+		ShowMinMax:          settings.ShowMinMax,
+		S9705Hz:             s9705Hz,
+		HasS9705:            application.s9705Trace.found,
+		ShowDetector:        settings.ShowDetector,
+		ShowS9705:           settings.ShowS9705,
+		DetectorDerived:     detectorDerived,
+		S9705Derived:        s9705Derived,
+		ShowDetectorDerived: settings.ShowDetectorDerived,
+		ShowS9705Derived:    settings.ShowS9705Derived,
+		DetectorUnit:        settings.Derived.unitText("fA", "fC"),
+		S9705Unit:           settings.Derived.unitText("Hz", "edges"),
 	}
 }
 
@@ -661,6 +690,7 @@ func (application *App) layoutToolbar(gtx C) D {
 		{&widgets.showProcessed, &settings.ShowProcessed}, {&widgets.showBaseline, &settings.ShowBaseline},
 		{&widgets.showTimed, &settings.ShowTimed}, {&widgets.showMinMax, &settings.ShowMinMax},
 		{&widgets.showDetector, &settings.ShowDetector}, {&widgets.showS9705, &settings.ShowS9705},
+		{&widgets.showDetectorDerived, &settings.ShowDetectorDerived}, {&widgets.showS9705Derived, &settings.ShowS9705Derived},
 	} {
 		if toggle.widget.Update(gtx) {
 			*toggle.value = toggle.widget.Value
@@ -783,7 +813,7 @@ func (application *App) downArrow(gtx C) D {
 
 // layoutTracesPanel: the open Traces dropdown, below the button (of size
 // button) with their right edges lined up: the light detector with its traces indented under it (greyed while
-// it is off), then the S9705. A press anywhere outside the panel closes it;
+// it is off), then the S9705 with its Processed trace likewise. A press anywhere outside the panel closes it;
 // presses on the panel itself are kept from doing so.
 func (application *App) layoutTracesPanel(gtx C, button image.Point) {
 	widgets := application.widgets
@@ -824,10 +854,12 @@ func (application *App) layoutTracesPanel(gtx C, button image.Point) {
 			check(&widgets.showDetector, "Light detector", false, true),
 			check(&widgets.showRaw, "Raw", true, detector),
 			check(&widgets.showRejected, "Rejected", true, detector),
-			check(&widgets.showProcessed, "Processed", true, detector),
+			check(&widgets.showProcessed, "Filtered", true, detector),
 			check(&widgets.showBaseline, "Baseline", true, detector),
 			check(&widgets.showTimed, "Timed averages", true, detector),
+			check(&widgets.showDetectorDerived, "Processed", true, detector),
 			check(&widgets.showS9705, "S9705", false, true),
+			check(&widgets.showS9705Derived, "Processed", true, widgets.showS9705.Value),
 		)
 	})
 	content := macro.Stop()
@@ -877,7 +909,7 @@ func (application *App) layoutReading(gtx C) D {
 						label.Color, label.Font.Typeface = colourProcessed, monospaceTypeface
 						return label.Layout(gtx)
 					}),
-					layout.Rigid(application.cellText("processed · raw "+formatValue(raw), colourMuted, text.Start,
+					layout.Rigid(application.cellText("filtered · raw "+formatValue(raw), colourMuted, text.Start,
 						monospaceTypeface)),
 					layout.Rigid(application.text(application.stabilityText(), application.stabilityColour())),
 				)
@@ -942,7 +974,7 @@ func (application *App) layoutViewStats(gtx C) D {
 				color.NRGBA{A: 255}, monospaceTypeface)
 		}),
 		layout.Rigid(func(gtx C) D {
-			return application.gridRow(gtx, cells("Processed", stats.Processed, ""), colourProcessed,
+			return application.gridRow(gtx, cells("Filtered", stats.Processed, ""), colourProcessed,
 				color.NRGBA{A: 255}, monospaceTypeface)
 		}),
 		layout.Rigid(func(gtx C) D {
@@ -1275,8 +1307,8 @@ func (application *App) layoutResults(gtx C) D {
 				})
 			}),
 			layout.Rigid(func(gtx C) D {
-				return row(gtx, []string{"#", "start", "length", "mean kept fA", "sd kept", "mean processed fA",
-					"sd processed", "used / rej / miss"}, application.cellColours(nil, low, high), nil)
+				return row(gtx, []string{"#", "start", "length", "mean kept fA", "sd kept", "mean filtered fA",
+					"sd filtered", "used / rej / miss"}, application.cellColours(nil, low, high), nil)
 			}),
 			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3)}.Layout(gtx, func(gtx C) D {
@@ -1380,8 +1412,9 @@ func (application *App) updateNote(gtx C, index int, row *resultRow) {
 }
 
 // layoutPanel is the right side: tabs on top switch between Acquisition
-// (Start / Stop, timed average, user flag) and Filter Setup (alignment,
-// rejection, filters); each tab scrolls on its own.
+// (Start / Stop, timed average, user flag), Filter Setup (alignment,
+// rejection, filters) and Data Processing (the Processed trace); each tab scrolls
+// on its own.
 func (application *App) layoutPanel(gtx C) D {
 	width := gtx.Dp(400)
 	gtx.Constraints.Min.X, gtx.Constraints.Max.X = width, width
@@ -1391,6 +1424,9 @@ func (application *App) layoutPanel(gtx C) D {
 	}
 	if widgets.acquisitionTab.Clicked(gtx) {
 		widgets.panelTab = panelTabAcquisition
+	}
+	if widgets.processingTab.Clicked(gtx) {
+		widgets.panelTab = panelTabProcessing
 	}
 	list := &widgets.acquisitionList
 	sections := []layout.Widget{
@@ -1406,6 +1442,10 @@ func (application *App) layoutPanel(gtx C) D {
 			application.layoutStages,
 		}
 	}
+	if widgets.panelTab == panelTabProcessing {
+		list = &widgets.processingList
+		sections = []layout.Widget{application.layoutProcessedTrace}
+	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(application.layoutPanelTabs),
 		layout.Flexed(1, func(gtx C) D {
@@ -1415,7 +1455,7 @@ func (application *App) layoutPanel(gtx C) D {
 	)
 }
 
-// layoutPanelTabs: the two tabs side by side as labels over a thin grey
+// layoutPanelTabs: the three tabs side by side as labels over a thin grey
 // line; the open tab in bold blue with a thick blue underline, the other in
 // grey, darker under the pointer.
 func (application *App) layoutPanelTabs(gtx C) D {
@@ -1449,6 +1489,7 @@ func (application *App) layoutPanelTabs(gtx C) D {
 		return layout.Flex{}.Layout(gtx,
 			tab(&widgets.filterTab, panelTabFilters, "Filter Setup"),
 			tab(&widgets.acquisitionTab, panelTabAcquisition, "Acquisition"),
+			tab(&widgets.processingTab, panelTabProcessing, "Data Processing"),
 		)
 	})
 }
@@ -1612,7 +1653,7 @@ func (application *App) flagStatus() string {
 	}
 	flags := application.session.Flags
 	if len(flags) == 0 {
-		return "Saved in the raw file's flag column, at the first sample after the press."
+		return "Saved in the raw file's flag column with the ADC temperature, at the first sample after its reading."
 	}
 	latest := flags[len(flags)-1]
 	return fmt.Sprintf("Flags: %d · latest at %.2f s: %s", len(flags), float64(latest.Index)/samplesPerSecond, latest.Text)
@@ -1675,7 +1716,7 @@ func (application *App) timedStatus() string {
 		return "Saved to " + session.TimedName
 	}
 	return "Saved to a timed_... file from the first result. Mean kept = raw after rejection; " +
-		"mean processed = after the whole chain."
+		"mean filtered = after the whole chain."
 }
 
 // pendingStatus describes the running timed average's progress.
@@ -1717,6 +1758,123 @@ func (application *App) layoutAlignment(gtx C) D {
 			}),
 			layout.Rigid(application.text(note, colourMuted)),
 		)
+	})
+}
+
+// derivedNotes explain each Processed trace kind under its settings.
+var derivedNotes = map[DerivedKind]string{
+	DerivedRate:          "Slope of the signal by the chosen method.",
+	DerivedSecond:        "Slope of the slope: the chosen method applied twice.",
+	DerivedPercentChange: "100 × (x − x one lag earlier) / that earlier x; blank where it is ≤ 0.",
+	DerivedLogDifference: "ln(x / x one lag earlier); blank where either is ≤ 0.",
+	DerivedPercentStart:  "100 × (x − x₀) / x₀, x₀ the mean of the session's first window; blank when x₀ ≤ 0.",
+	DerivedRollingSd:     "Standard deviation over the window: how the noise changes during the run.",
+	DerivedZScore:        "(x − window mean) / window SD: changes as multiples of the current noise.",
+	DerivedIntegral:      "Running area from the start: fC for the light detector, edges for the S9705.",
+}
+
+// slopeMethodNotes explain the slope methods of the derivatives.
+var slopeMethodNotes = map[RateMethod]string{
+	RateDifference: "Difference of neighbouring samples: no lag, but carries the full sample noise.",
+	RateTrailing:   "Least-squares slope over the window ending at each sample: final at once, lags by half the window.",
+	RateCentred:    "Least-squares slope over the window centred on each sample: no lag; the newest half window is provisional.",
+}
+
+// layoutProcessedTrace: what the Processed traces show (kind selector), and
+// for that kind its slope method or window alignment, window (or lag) and
+// time unit, with notes on the kind and method.
+func (application *App) layoutProcessedTrace(gtx C) D {
+	widgets := application.widgets
+	derived := &application.settings.Derived
+	if widgets.derivedKind.Update(gtx) {
+		derived.Kind = DerivedKind(widgets.derivedKind.Value)
+		if derived.isRolling() && derived.Method == RateDifference {
+			derived.Method, widgets.derivedMethod.Value = RateTrailing, string(RateTrailing)
+		}
+		application.settingsChanged()
+	}
+	if widgets.derivedMethod.Update(gtx) {
+		derived.Method = RateMethod(widgets.derivedMethod.Value)
+		application.settingsChanged()
+	}
+	if widgets.derivedUnit.Update(gtx) {
+		derived.Unit = RateUnit(widgets.derivedUnit.Value)
+		application.settingsChanged()
+	}
+	radio := func(group *widget.Enum, key, caption string) layout.FlexChild {
+		return layout.Flexed(1, material.RadioButton(application.theme, group, key, caption).Layout)
+	}
+
+	// Kind selector, two per row
+	children := []layout.FlexChild{}
+	for index := 0; index < len(derivedKinds); index += 2 {
+		pair := derivedKinds[index:min(index+2, len(derivedKinds))]
+		children = append(children, layout.Rigid(func(gtx C) D {
+			cells := []layout.FlexChild{}
+			for _, option := range pair {
+				cells = append(cells, radio(&widgets.derivedKind, string(option.kind), option.caption))
+			}
+			return layout.Flex{}.Layout(gtx, cells...)
+		}))
+	}
+	notes := []string{derivedNotes[derived.Kind]}
+
+	// Slope method for the derivatives, window alignment for the rolling statistics
+	if derived.isDerivative() {
+		notes = append(notes, slopeMethodNotes[derived.Method])
+		children = append(children, layout.Rigid(func(gtx C) D {
+			return layout.Flex{}.Layout(gtx, radio(&widgets.derivedMethod, string(RateDifference), "Difference"),
+				radio(&widgets.derivedMethod, string(RateTrailing), "Trailing slope"),
+				radio(&widgets.derivedMethod, string(RateCentred), "Centred slope"))
+		}))
+	}
+	if derived.isRolling() {
+		children = append(children, layout.Rigid(func(gtx C) D {
+			return layout.Flex{}.Layout(gtx, radio(&widgets.derivedMethod, string(RateTrailing), "Trailing window"),
+				radio(&widgets.derivedMethod, string(RateCentred), "Centred window"))
+		}))
+	}
+
+	// Window, named for what it is to the kind
+	if derived.usesWindow() {
+		label := "Window"
+		switch derived.Kind {
+		case DerivedPercentChange, DerivedLogDifference:
+			label = "Lag"
+		case DerivedPercentStart:
+			label = "Start window"
+		}
+		alignment := AlignCausal
+		if derived.Method == RateCentred && (derived.isDerivative() || derived.isRolling()) {
+			alignment = AlignCentred
+		}
+		children = append(children, layout.Rigid(func(gtx C) D {
+			direction, dimensions := application.stepperRow(gtx, &widgets.derivedWindow, label,
+				formatWindow(derived.WindowSeconds, alignment))
+			if direction != 0 {
+				derived.WindowSeconds = stepLadder(ladderWindowSeconds, derived.WindowSeconds, direction)
+				application.settingsChanged()
+			}
+			return dimensions
+		}))
+	}
+	if derived.isDerivative() {
+		children = append(children, layout.Rigid(func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(application.text("Unit", colourMuted)),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+				radio(&widgets.derivedUnit, string(RatePerSecond), "per second"),
+				radio(&widgets.derivedUnit, string(RatePerMinute), "per minute"),
+			)
+		}))
+	}
+	for _, note := range notes {
+		children = append(children, layout.Rigid(application.text(note, colourMuted)))
+	}
+	children = append(children, layout.Rigid(application.text("Light detector: from the filtered signal. "+
+		"S9705: from its gated Hz. Show either as Processed under Traces.", colourMuted)))
+	return application.card(gtx, "Processed trace", func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 	})
 }
 
@@ -1829,7 +1987,7 @@ func (application *App) layoutStages(gtx C) D {
 		children = append(children, layout.Rigid(func(gtx C) D { return application.layoutStage(gtx, index) }))
 	}
 	if len(processing.Stages) == 0 {
-		children = append(children, layout.Rigid(application.text("No filters: the processed trace is the kept raw signal.",
+		children = append(children, layout.Rigid(application.text("No filters: the filtered trace is the kept raw signal.",
 			colourMuted)))
 	}
 	children = append(children, layout.Rigid(func(gtx C) D {
@@ -2001,6 +2159,34 @@ func (application *App) settingsChanged() {
 // colourScrim dims the window behind the test-name dialog.
 var colourScrim = color.NRGBA{R: 20, G: 24, B: 32, A: 110}
 
+// layoutPeriodicTemp: the test-name dialog's periodic ADC temperature
+// option, a tickbox with its interval stepper (greyed while off) and what
+// each reading costs.
+func (application *App) layoutPeriodicTemp(gtx C) D {
+	widgets := application.widgets
+	settings := &application.settings
+	return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(material.CheckBox(application.theme, &widgets.dialogTemp,
+				"Sample the ADC temperature periodically").Layout),
+			layout.Rigid(func(gtx C) D {
+				if !settings.PeriodicTemp {
+					gtx = gtx.Disabled()
+				}
+				direction, dimensions := application.stepperRow(gtx, &widgets.tempInterval, "Every",
+					formatSpan(settings.PeriodicTempSeconds))
+				if direction != 0 {
+					settings.PeriodicTempSeconds = stepLadder(ladderTempInterval, settings.PeriodicTempSeconds, direction)
+					application.settingsChanged()
+				}
+				return dimensions
+			}),
+			layout.Rigid(application.text("Each reading goes in the raw file's adc_temp_C column and on the graph; "+
+				"the light detector misses about 100 ms (a G gap).", colourMuted)),
+		)
+	})
+}
+
 // layoutNameDialog draws the test-name dialog over the dimmed window while it
 // is open. The dim layer takes every pointer event, so nothing behind it
 // reacts. The dialog shows the file name the typed name gives; Start needs a
@@ -2014,6 +2200,10 @@ func (application *App) layoutNameDialog(gtx C) {
 	}
 	if widgets.dialogCancel.Clicked(gtx) {
 		widgets.dialogOpen = false
+	}
+	if widgets.dialogTemp.Update(gtx) {
+		application.settings.PeriodicTemp = widgets.dialogTemp.Value
+		application.settingsChanged()
 	}
 	if !widgets.dialogOpen {
 		return
@@ -2070,6 +2260,7 @@ func (application *App) layoutNameDialog(gtx C) {
 						material.CheckBox(application.theme, &widgets.dialogAuto, autoLabel).Layout)
 				}),
 				layout.Rigid(application.text("Auto settings are set in the Timed average panel.", colourMuted)),
+				layout.Rigid(application.layoutPeriodicTemp),
 				layout.Rigid(func(gtx C) D {
 					return layout.Inset{Top: unit.Dp(10)}.Layout(gtx, func(gtx C) D {
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Restart starts new files and a fresh time axis while the Pico's sample
@@ -168,49 +169,99 @@ func TestSessionRestartFromLiveView(test *testing.T) {
 	}
 }
 
-// A flag goes into the flag column of the first sample after it (text
-// quoted, flags before that sample joined) and into the session's flags;
-// other samples have an empty flag field.
+// A flag waits for its ADC temperature (or tempWait without it), then goes
+// with it into the flag and adc_temp_C columns of the first sample after it
+// (text quoted, flags before that sample joined) and into the session's
+// flags; other samples have empty fields. The start and the stop are marked
+// with their temperatures the same way.
 func TestSessionFlags(test *testing.T) {
 	directory := test.TempDir()
 	var session Session
 	if err := session.Start(directory, "flags"); err != nil {
 		test.Fatal(err)
 	}
+	session.SetTemp(21)
 	session.AddSample(0, 1000, "-")
 	session.SetRTD(23.456, "00")
-	session.AddFlag(`50Hz "burst"`)
-	session.AddFlag("second")
+	if !session.AddFlag(`50Hz "burst"`) || session.AddFlag("second") {
+		test.Fatal("the two flags should ask for one reading")
+	}
 	session.AddSample(1, 1000, "-")
-	session.AddSample(2, 1000, "T")
+	if len(session.Flags) != 0 {
+		test.Fatal("a flag was written before its temperature")
+	}
+	session.SetTemp(22.5)
+	session.AddSample(2, 1000, "-")
+	session.AddSample(3, 1000, "T")
 	session.AddFlag("")
 	session.SetRTD(-242.02, "84")
-	session.AddSample(3, 1000, "-")
+	session.tempRequested = time.Now().Add(-tempWait)
+	session.AddSample(4, 1000, "-")
+	if !session.RequestStop() || session.StopReady() {
+		test.Fatal("the stop should wait for a reading")
+	}
+	session.SetTemp(23)
+	session.AddSample(5, 1000, "-")
+	if !session.StopReady() {
+		test.Fatal("the stop mark was not written")
+	}
 	session.Stop()
 
 	if session.RTD != "fault 84" {
 		test.Fatalf("RTD shows %q", session.RTD)
 	}
-	if len(session.Flags) != 2 || session.Flags[0] != (UserFlag{Index: 1, Text: `50Hz "burst"; second`}) ||
-		session.Flags[1] != (UserFlag{Index: 3, Text: ""}) {
+	if len(session.Flags) != 2 || session.Flags[0] != (UserFlag{Index: 2, Text: `50Hz "burst"; second`, TempC: 22.5}) ||
+		session.Flags[1].Index != 4 || session.Flags[1].Text != "" || !math.IsNaN(session.Flags[1].TempC) {
 		test.Fatalf("flags %+v", session.Flags)
+	}
+	if len(session.TempMarks) != 2 || session.TempMarks[0] != (UserFlag{Index: 0, Text: markStart, TempC: 21}) ||
+		session.TempMarks[1] != (UserFlag{Index: 5, Text: markStop, TempC: 23}) {
+		test.Fatalf("temperature marks %+v", session.TempMarks)
 	}
 	content, err := os.ReadFile(filepath.Join(directory, session.RawName))
 	if err != nil {
 		test.Fatal(err)
 	}
 	text := string(content)
-	for _, want := range []string{"\nn,t_s,code,fA,adc_flag,rtd_C,s9705_count,flag\n", "\n0,0.00,1000,35.7389,-,,,\n",
-		"\n1,0.05,1000,35.7389,-,23.46,,\"50Hz \"\"burst\"\"; second\"\n", "\n2,0.10,1000,35.7389,T,,,\n",
-		"\n# rtd_fault,84\n3,0.15,1000,35.7389,-,,,\"\"\n"} {
+	for _, want := range []string{"\nn,t_s,code,fA,adc_flag,rtd_C,adc_temp_C,s9705_count,flag\n",
+		"\n# temp_C,21.00\n0,0.00,1000,35.7389,-,,21.00,,\n", "\n1,0.05,1000,35.7389,-,23.46,,,\n",
+		"\n2,0.10,1000,35.7389,-,,22.50,,\"50Hz \"\"burst\"\"; second\"\n", "\n3,0.15,1000,35.7389,T,,,,\n",
+		"\n# rtd_fault,84\n4,0.20,1000,35.7389,-,,,,\"\"\n", "\n5,0.25,1000,35.7389,-,,23.00,,\n"} {
 		if !strings.Contains(text, want) {
 			test.Fatalf("raw file lacks %q:\n%s", want, text)
 		}
+	}
+
+	if strings.Count(text, "# temp_C") != 1 {
+		test.Fatalf("the board temperature line should appear once:\n%s", text)
 	}
 
 	// No flags outside an acquisition
 	session.AddFlag("after stop")
 	if session.pendingFlags != nil {
 		test.Fatal("a flag was kept after Stop")
+	}
+}
+
+// A periodic reading is a temperature mark without text; a stop that gets
+// no reading is still marked, on the last sample, without a temperature.
+func TestPeriodicTempAndStopWithoutReading(test *testing.T) {
+	var session Session
+	if err := session.Start("", "periodic"); err != nil {
+		test.Fatal(err)
+	}
+	session.SetTemp(20)
+	session.AddSample(0, 1000, "-")
+	if !session.RequestTemp() {
+		test.Fatal("the periodic reading should be asked for")
+	}
+	session.SetTemp(20.5)
+	session.AddSample(1, 1000, "-")
+	session.RequestStop()
+	session.Stop()
+	marks := session.TempMarks
+	if len(marks) != 3 || marks[1] != (UserFlag{Index: 1, Text: "", TempC: 20.5}) || marks[2].Index != 1 ||
+		marks[2].Text != markStop || !math.IsNaN(marks[2].TempC) {
+		test.Fatalf("temperature marks %+v", marks)
 	}
 }

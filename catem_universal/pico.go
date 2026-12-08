@@ -81,7 +81,8 @@ func NewPico(notify func()) *Pico {
 	return pico
 }
 
-// Send queues a command line for the Pico ("cont", "stop", "state", "check").
+// Send queues a command line for the Pico ("cont", "stop", "state", "check",
+// "temp").
 func (pico *Pico) Send(command string) {
 	select {
 	case pico.commands <- command:

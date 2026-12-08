@@ -15,9 +15,10 @@ import (
 
 // readRawTrace reads a raw CSV saved by this app (raw_<start>_<test>.csv)
 // into a stopped session for review: the fA of every sample at its index n
-// (NaN where samples are missing), the user flags, and the start time, test
-// name and board temperature from the "# key,value" comment lines. path
-// names the file in the header. Only the timed averages are not loaded.
+// (NaN where samples are missing), the user flags, the ADC temperature marks
+// (see labelTempMarks), and the start time, test name and board temperature
+// from the "# key,value" comment lines. path names the file in the header.
+// Only the timed averages are not loaded.
 func readRawTrace(reader io.Reader, path string) (*Session, error) {
 	session := &Session{TempC: math.NaN(), OpenedPath: path, RawName: filepath.Base(path)}
 	scanner := bufio.NewScanner(reader)
@@ -62,7 +63,23 @@ func readRawTrace(reader io.Reader, path string) (*Session, error) {
 	if len(session.Raw) == 0 {
 		return nil, fmt.Errorf("no samples in the file")
 	}
+	session.labelTempMarks()
 	return session, nil
+}
+
+// labelTempMarks names the ADC temperature marks read from a file, which
+// holds only their temperatures: one on the first sample is the start, one
+// on the last sample the stop; the rest are periodic readings.
+func (session *Session) labelTempMarks() {
+	for index := range session.TempMarks {
+		mark := &session.TempMarks[index]
+		switch mark.Index {
+		case 0:
+			mark.Text = markStart
+		case len(session.Raw) - 1:
+			mark.Text = markStop
+		}
+	}
 }
 
 // readTraceComment takes the start time, test name and first board
@@ -87,7 +104,9 @@ func (session *Session) readTraceComment(comment string) {
 }
 
 // readTraceRow stores one data row: its fA at index n, after NaN for any
-// missing samples, and its flag text, if the file has a flag column.
+// missing samples, its flag text, if the file has a flag column, and its ADC
+// temperature, if the file has an adc_temp_C column: with the flag, or else
+// as a temperature mark.
 func (session *Session) readTraceRow(fields []string, columns map[string]int) error {
 	indexColumn, currentColumn := columns["n"], columns["fA"]
 	if len(fields) <= max(indexColumn, currentColumn) {
@@ -106,8 +125,17 @@ func (session *Session) readTraceRow(fields []string, columns map[string]int) er
 	}
 	session.Raw = append(session.Raw, slices.Repeat([]float64{math.NaN()}, index-len(session.Raw))...)
 	session.Raw = append(session.Raw, femtoamps)
+	temp := math.NaN()
+	if tempColumn, hasTemp := columns["adc_temp_C"]; hasTemp && tempColumn < len(fields) && fields[tempColumn] != "" {
+		temp, err = strconv.ParseFloat(strings.TrimSpace(fields[tempColumn]), 64)
+		if err != nil {
+			return fmt.Errorf("adc_temp_C: %w", err)
+		}
+	}
 	if flagColumn, hasFlag := columns["flag"]; hasFlag && flagColumn < len(fields) && fields[flagColumn] != "" {
-		session.Flags = append(session.Flags, UserFlag{Index: index, Text: fields[flagColumn]})
+		session.Flags = append(session.Flags, UserFlag{Index: index, Text: fields[flagColumn], TempC: temp})
+	} else if !math.IsNaN(temp) {
+		session.TempMarks = append(session.TempMarks, UserFlag{Index: index, Text: "", TempC: temp})
 	}
 	return nil
 }

@@ -9,7 +9,8 @@ import (
 )
 
 // A raw file written by a session reads back with the same samples (missing
-// ones as NaN), flags, test name, start time and board temperature.
+// ones as NaN), flags, start and stop temperature marks, test name, start
+// time and board temperature.
 func TestReadRawTraceRoundTrip(test *testing.T) {
 	directory := test.TempDir()
 	var written Session
@@ -21,7 +22,11 @@ func TestReadRawTraceRoundTrip(test *testing.T) {
 		written.AddSample(sample, 1000+int64(sample), "-")
 	}
 	written.AddFlag(`cuvette "A", inserted`)
+	written.SetTemp(21.5)
 	written.AddSample(8, 2000, "-")
+	written.RequestStop()
+	written.SetTemp(21.75)
+	written.AddSample(9, 2000, "-")
 	written.Stop()
 
 	path := filepath.Join(directory, written.RawName)
@@ -49,6 +54,10 @@ func TestReadRawTraceRoundTrip(test *testing.T) {
 	// Flags and the header details
 	if len(read.Flags) != 1 || read.Flags[0] != written.Flags[0] {
 		test.Errorf("flags: read %v, wrote %v", read.Flags, written.Flags)
+	}
+	if len(read.TempMarks) != 2 || read.TempMarks[0] != written.TempMarks[0] ||
+		read.TempMarks[1] != written.TempMarks[1] {
+		test.Errorf("temperature marks: read %v, wrote %v", read.TempMarks, written.TempMarks)
 	}
 	if read.TestName != "roundtrip" || read.TempC != 21.25 || read.Active ||
 		!read.StartTime.Equal(written.StartTime.Truncate(1e9)) {

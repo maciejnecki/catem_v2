@@ -25,10 +25,10 @@ project(catem_pico C CXX ASM)
 
 pico_sdk_init()
 
-set(APP_SOURCES main.c ads1220.c)
+set(APP_SOURCES main.c ads1220.c s9705.c)
 
 add_executable(catem_pico ${APP_SOURCES})
-target_link_libraries(catem_pico pico_stdlib hardware_spi)
+target_link_libraries(catem_pico pico_stdlib hardware_spi hardware_pwm)
 # Strict warnings on the app sources only (not the SDK)
 set_source_files_properties(${APP_SOURCES} PROPERTIES COMPILE_OPTIONS
     "-Wall;-Wextra;-Werror;-Wdouble-promotion;-fsingle-precision-constant")

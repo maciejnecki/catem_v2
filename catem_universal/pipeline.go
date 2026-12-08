@@ -190,7 +190,9 @@ func (stage Stage) describe() string {
 
 // pipelineResult holds, per sample: the kept samples (rejected and missing =
 // NaN), the rejection flags, the rejection baseline (nil when off) and the
-// fully processed signal.
+// fully processed signal. That signal is shown as "Filtered" in the UI and
+// files; "Processed" on screen is the derived trace (see the naming note in
+// derived.go).
 type pipelineResult struct {
 	kept      []float64
 	rejected  []bool

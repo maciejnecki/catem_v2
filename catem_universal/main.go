@@ -63,6 +63,9 @@ type App struct {
 	explorer     *explorer.Explorer
 	openingTrace bool
 	openedTraces chan openedTrace
+
+	stopRequested    time.Time
+	lastPeriodicTemp time.Time
 }
 
 // openedTrace is the outcome of the Open trace file dialog: the session read
@@ -159,6 +162,56 @@ func (application *App) update() {
 			secondsToSamples(application.settings.TimedSeconds), application.settings.StabilityK)
 	}
 	application.stepAuto()
+	application.stepPeriodicTemp()
+	application.stepStop()
+}
+
+// stepPeriodicTemp asks for an ADC temperature reading every
+// PeriodicTempSeconds while recording with periodic readings on, counted
+// from the start of the recording.
+func (application *App) stepPeriodicTemp() {
+	settings := application.settings
+	if !application.recording() || !settings.PeriodicTemp {
+		application.lastPeriodicTemp = time.Time{}
+		return
+	}
+	now := time.Now()
+	if application.lastPeriodicTemp.IsZero() {
+		application.lastPeriodicTemp = now
+		return
+	}
+	if now.Sub(application.lastPeriodicTemp).Seconds() < settings.PeriodicTempSeconds {
+		return
+	}
+	application.lastPeriodicTemp = now
+	if application.session.RequestTemp() {
+		application.pico.Send("temp")
+	}
+}
+
+// requestStop asks for the ADC temperature of the stop mark; stepStop stops
+// once the mark is written or after tempWait without the reading.
+func (application *App) requestStop() {
+	if !application.stopRequested.IsZero() {
+		return
+	}
+	if application.session.RequestStop() {
+		application.pico.Send("temp")
+	}
+	application.stopRequested = time.Now()
+	time.AfterFunc(tempWait, application.window.Invalidate)
+}
+
+// stepStop finishes a requested stop when its mark is written, the wait is
+// over or the session already ended.
+func (application *App) stepStop() {
+	if application.stopRequested.IsZero() {
+		return
+	}
+	session := &application.session
+	if session.StopReady() || time.Since(application.stopRequested) >= tempWait || !session.Active {
+		application.stopSession()
+	}
 }
 
 // stepAuto advances a running automatic acquisition. One started from the
@@ -178,7 +231,7 @@ func (application *App) stepAuto() {
 	application.auto = nil
 	application.message = fmt.Sprintf("Automatic acquisition done: %d reads.", run.Reads)
 	if run.StopWhenDone {
-		application.stopSession()
+		application.requestStop()
 	}
 }
 
@@ -287,7 +340,7 @@ func (application *App) canCheckADC() bool {
 // (from Live View too, which then switches to recording).
 func (application *App) toggleSession() {
 	if application.recording() {
-		application.stopSession()
+		application.requestStop()
 		return
 	}
 	if !application.connected {
@@ -298,8 +351,10 @@ func (application *App) toggleSession() {
 }
 
 // stopSession stops the Pico's stream, closes the files and ends any
-// automatic acquisition.
+// automatic acquisition, at once (requestStop first takes the stop's ADC
+// temperature).
 func (application *App) stopSession() {
+	application.stopRequested = time.Time{}
 	application.pico.Send("stop")
 	application.session.Stop()
 	application.picoState = "idle"
@@ -310,7 +365,7 @@ func (application *App) stopSession() {
 // running.
 func (application *App) toggleLiveView() {
 	if application.liveViewing() {
-		application.stopSession()
+		application.requestStop()
 		return
 	}
 	if !application.session.Active {
@@ -372,6 +427,7 @@ func (application *App) recordFromLiveView(testName string) bool {
 		application.message = err.Error()
 		return false
 	}
+	application.pico.Send("temp")
 	application.message = ""
 	application.resetView()
 	return true
@@ -479,7 +535,9 @@ func (application *App) startTimed() {
 // placeFlag marks an event with the User Flag text while recording.
 func (application *App) placeFlag() {
 	if application.recording() {
-		application.session.AddFlag(strings.TrimSpace(application.widgets.flagText.Text()))
+		if application.session.AddFlag(strings.TrimSpace(application.widgets.flagText.Text())) {
+			application.pico.Send("temp")
+		}
 	}
 }
 

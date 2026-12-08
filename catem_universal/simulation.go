@@ -71,7 +71,8 @@ func (signal *simulatedSignal) Next() int64 {
 
 // simulate stands in for a Pico until simulation is turned off: it answers
 // "state", streams on "cont" from sample 0 with the board temperature,
-// stops on "stop", and applies "insert" to the signal.
+// answers "temp" with it while streaming, stops on "stop", and applies
+// "insert" to the signal.
 func (pico *Pico) simulate() {
 	pico.dropStaleCommands()
 	pico.push(PicoEvent{Kind: "connected", Port: simulationPort})
@@ -87,6 +88,12 @@ func (pico *Pico) simulate() {
 			case "cont":
 				streaming, sample = true, 0
 				pico.push(PicoEvent{Kind: "temp", Temp: simulationTempC})
+			case "temp":
+				if streaming {
+					pico.push(PicoEvent{Kind: "temp", Temp: simulationTempC})
+				} else {
+					pico.push(PicoEvent{Kind: "error", Text: "@err,idle"})
+				}
 			case "stop":
 				streaming = false
 			case "state":

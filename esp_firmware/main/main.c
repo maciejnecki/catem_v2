@@ -10,6 +10,10 @@
 //   cont    -> @temp,<C>, then streaming; if the ADC setup fails, @err,adc,<regs>
 //              (no @temp) and streaming without the light detector (flag X)
 //   stop    ends streaming
+//   temp    -> @temp,<C> while streaming: one conversion of the ADC's
+//              temperature sensor, so the next sample comes late (flag G);
+//              @err,idle when not streaming, @err,noadc without the light
+//              detector
 //   check   -> @check,<reset regs>,<config regs>,PASS|FAIL,temp,samples,
 //              timeouts,dt_min_ms,dt_max_ms,mean_code,sd_code,rtd_C,rtd_fault,
 //              s9705_hz (S9705 edges over the 20 conversions)
@@ -43,7 +47,7 @@
 #include "s9705.h"
 #include "spi_bus.h"
 
-#define VERSION       "2.0.0"
+#define VERSION       "2.2.0"
 #define SAMPLES_PER_S 20
 
 // A conversion later than this after the previous one is flagged 'G'
@@ -131,6 +135,21 @@ static void wait_sample_period(void) {
         vTaskDelay(1);
 }
 
+// Reads the board temperature while streaming: the ADC converts its
+// temperature sensor once and goes back to the light detector, so the next
+// sample comes late and is flagged G.
+static void cmd_temp(void) {
+    if(state != StateCont) {
+        reply("@err,idle");
+        return;
+    }
+    if(!adc_present) {
+        reply("@err,noadc");
+        return;
+    }
+    reply("@temp,%.2f", (double)ads1220_read_temp());
+}
+
 // Ends streaming and stops the ADC.
 static void cmd_stop(void) {
     if(state != StateCont) return;
@@ -199,6 +218,8 @@ static void command(const char* line) {
         reply("@state,%s,%s", state_names[state], VERSION);
     } else if(strcmp(line, "stop") == 0) {
         cmd_stop();
+    } else if(strcmp(line, "temp") == 0) {
+        cmd_temp();
     } else if(starts_adc && state != StateIdle) {
         reply("@err,busy,%s", state_names[state]);
     } else if(strcmp(line, "cont") == 0) {

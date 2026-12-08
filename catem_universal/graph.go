@@ -22,47 +22,58 @@ import (
 
 // Graph colours.
 var (
-	colourBackground  = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
-	colourGrid        = color.NRGBA{R: 232, G: 234, B: 238, A: 255}
-	colourAxisText    = color.NRGBA{R: 96, G: 104, B: 116, A: 255}
-	colourBorder      = color.NRGBA{R: 200, G: 204, B: 212, A: 255}
-	colourRaw         = color.NRGBA{R: 150, G: 160, B: 175, A: 170}
-	colourProcessed   = color.NRGBA{R: 26, G: 86, B: 190, A: 255}
-	colourBaseline    = color.NRGBA{R: 40, G: 150, B: 90, A: 200}
-	colourRejected    = color.NRGBA{R: 214, G: 60, B: 60, A: 230}
-	colourTimedBand   = color.NRGBA{R: 242, G: 177, B: 52, A: 45}
-	colourTimedLine   = color.NRGBA{R: 200, G: 120, B: 0, A: 255}
-	colourProvisional = color.NRGBA{R: 120, G: 130, B: 145, A: 22}
-	colourCursor      = color.NRGBA{R: 60, G: 66, B: 80, A: 140}
-	colourReadoutBack = color.NRGBA{R: 255, G: 255, B: 255, A: 235}
-	colourFlag        = color.NRGBA{R: 130, G: 60, B: 170, A: 255}
-	colourS9705       = color.NRGBA{R: 0, G: 145, B: 155, A: 255}
+	colourBackground      = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	colourGrid            = color.NRGBA{R: 232, G: 234, B: 238, A: 255}
+	colourAxisText        = color.NRGBA{R: 96, G: 104, B: 116, A: 255}
+	colourBorder          = color.NRGBA{R: 200, G: 204, B: 212, A: 255}
+	colourRaw             = color.NRGBA{R: 150, G: 160, B: 175, A: 170}
+	colourProcessed       = color.NRGBA{R: 26, G: 86, B: 190, A: 255}
+	colourBaseline        = color.NRGBA{R: 40, G: 150, B: 90, A: 200}
+	colourRejected        = color.NRGBA{R: 214, G: 60, B: 60, A: 230}
+	colourTimedBand       = color.NRGBA{R: 242, G: 177, B: 52, A: 45}
+	colourTimedLine       = color.NRGBA{R: 200, G: 120, B: 0, A: 255}
+	colourProvisional     = color.NRGBA{R: 120, G: 130, B: 145, A: 22}
+	colourCursor          = color.NRGBA{R: 60, G: 66, B: 80, A: 140}
+	colourReadoutBack     = color.NRGBA{R: 255, G: 255, B: 255, A: 235}
+	colourFlag            = color.NRGBA{R: 130, G: 60, B: 170, A: 255}
+	colourS9705           = color.NRGBA{R: 0, G: 145, B: 155, A: 255}
+	colourDetectorDerived = color.NRGBA{R: 200, G: 50, B: 140, A: 255}
+	colourS9705Derived    = color.NRGBA{R: 110, G: 140, B: 0, A: 255}
 )
 
 // GraphData is what the graph draws; every series is indexed by session sample.
 // S9705Hz is the S9705 frequency (HasS9705: it has values); ShowDetector and
-// ShowS9705 turn each sensor's drawing on or off as a whole.
+// ShowS9705 turn each sensor's drawing on or off as a whole. DetectorDerived
+// and S9705Derived are their Processed traces (in DetectorUnit and S9705Unit),
+// each on its own axis. Processed (with ShowProcessed) is the Filtered trace
+// on screen, not the Processed one (see the naming note in derived.go).
 type GraphData struct {
-	Raw             []float64
-	Kept            []float64
-	Processed       []float64
-	Baseline        []float64
-	Rejected        []bool
-	Timed           []TimedResult
-	Pending         *TimedResult
-	Flags           []UserFlag
-	ProvisionalFrom int
-	SpanSeconds     float64
-	ShowRaw         bool
-	ShowRejected    bool
-	ShowProcessed   bool
-	ShowBaseline    bool
-	ShowTimed       bool
-	ShowMinMax      bool
-	S9705Hz         []float64
-	HasS9705        bool
-	ShowDetector    bool
-	ShowS9705       bool
+	Raw                 []float64
+	Kept                []float64
+	Processed           []float64
+	Baseline            []float64
+	Rejected            []bool
+	Timed               []TimedResult
+	Pending             *TimedResult
+	Flags               []UserFlag
+	ProvisionalFrom     int
+	SpanSeconds         float64
+	ShowRaw             bool
+	ShowRejected        bool
+	ShowProcessed       bool
+	ShowBaseline        bool
+	ShowTimed           bool
+	ShowMinMax          bool
+	S9705Hz             []float64
+	HasS9705            bool
+	ShowDetector        bool
+	ShowS9705           bool
+	DetectorDerived     []float64
+	S9705Derived        []float64
+	ShowDetectorDerived bool
+	ShowS9705Derived    bool
+	DetectorUnit        string
+	S9705Unit           string
 }
 
 // Graph is the zoomable, pannable time plot. While Follow is set it shows the
@@ -71,22 +82,25 @@ type GraphData struct {
 // one y mode: dynamic (each fitted with headroom and held, see
 // dynamicAxis.update) or frozen; Shift+wheel and Shift+drag adjust the fA
 // axis by hand, Shift+Cmd+wheel (Ctrl on Windows) the Hz axis, and each
-// freezes both.
+// freezes both. The Processed trace axes (detectorDerived, s9705Derived)
+// follow the same y mode but have no manual adjustment.
 type Graph struct {
-	Follow       bool
-	YFrozen      bool
-	viewStart    float64
-	viewEnd      float64
-	values       dynamicAxis
-	hz           dynamicAxis
-	fitRequested bool
-	dragging     bool
-	dragValue    bool
-	dragX        float32
-	dragY        float32
-	hovering     bool
-	hoverX       float32
-	hoverY       float32
+	Follow          bool
+	YFrozen         bool
+	viewStart       float64
+	viewEnd         float64
+	values          dynamicAxis
+	hz              dynamicAxis
+	detectorDerived dynamicAxis
+	s9705Derived    dynamicAxis
+	fitRequested    bool
+	dragging        bool
+	dragValue       bool
+	dragX           float32
+	dragY           float32
+	hovering        bool
+	hoverX          float32
+	hoverY          float32
 }
 
 // viewKey identifies the time view the user chose: following with a span,
@@ -155,9 +169,10 @@ func (axis *dynamicAxis) update(now time.Time, low, high float64, found bool, vi
 	}
 }
 
-// RefitY makes both dynamic axes fit afresh at the next frame.
+// RefitY makes every dynamic axis fit afresh at the next frame.
 func (graph *Graph) RefitY() {
 	graph.values.refitNeeded, graph.hz.refitNeeded = true, true
+	graph.detectorDerived.refitNeeded, graph.s9705Derived.refitNeeded = true, true
 }
 
 // FreezeY holds the y range now on screen.
@@ -252,11 +267,23 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	area.valueLow, area.valueHigh = graph.values.low, graph.values.high
 	hzArea := area
 	hzArea.valueLow, hzArea.valueHigh = graph.hz.low, graph.hz.high
+	detectorDerivedArea := area
+	detectorDerivedArea.valueLow, detectorDerivedArea.valueHigh = graph.detectorDerived.low, graph.detectorDerived.high
+	s9705DerivedArea := area
+	s9705DerivedArea.valueLow, s9705DerivedArea.valueHigh = graph.s9705Derived.low, graph.s9705Derived.high
+	showDetectorDerived := data.ShowDetector && data.ShowDetectorDerived
+	showS9705Derived := showHz && data.ShowS9705Derived
 
 	paint.FillShape(gtx.Ops, colourBackground, clip.Rect{Max: size}.Op())
 	graph.drawGrid(gtx, theme, area, data.ShowDetector)
 	if showHz {
 		drawHzAxis(gtx, theme, hzArea, !data.ShowDetector)
+	}
+	if showDetectorDerived {
+		drawDerivedAxis(gtx, theme, detectorDerivedArea, data.DetectorUnit, colourDetectorDerived, false)
+	}
+	if showS9705Derived {
+		drawDerivedAxis(gtx, theme, s9705DerivedArea, data.S9705Unit, colourS9705Derived, true)
 	}
 
 	// Everything inside the plot is clipped to it
@@ -274,6 +301,12 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	}
 	if showHz {
 		strokeSeries(gtx, hzArea, data.S9705Hz, first, last, colourS9705, 1.5)
+	}
+	if showDetectorDerived {
+		strokeSeries(gtx, detectorDerivedArea, data.DetectorDerived, first, last, colourDetectorDerived, 1.2)
+	}
+	if showS9705Derived {
+		strokeSeries(gtx, s9705DerivedArea, data.S9705Derived, first, last, colourS9705Derived, 1.2)
 	}
 	drawFlags(gtx, theme, area, data.Flags)
 	plotClip.Pop()
@@ -427,10 +460,10 @@ func (graph *Graph) zoomAxis(axis *dynamicAxis, area plotArea, pointerEvent poin
 	graph.YFrozen, graph.fitRequested = true, false
 }
 
-// updateValueRanges sets the fA axis (light detector shown) and the Hz axis
-// (S9705 shown, with data) for the visible samples, both by the one y mode:
-// Fit fits both once and freezes, frozen holds both, dynamic fits and holds
-// each (dynamicAxis.update).
+// updateValueRanges sets the fA axis (light detector shown), the Hz axis
+// (S9705 shown, with data) and each shown Processed trace axis for the
+// visible samples, all by the one y mode: Fit fits all once and freezes,
+// frozen holds all, dynamic fits and holds each (dynamicAxis.update).
 func (graph *Graph) updateValueRanges(now time.Time, data GraphData, first, last int) {
 	view := viewKey{follow: graph.Follow, span: data.SpanSeconds}
 	if !graph.Follow {
@@ -444,6 +477,14 @@ func (graph *Graph) updateValueRanges(now time.Time, data GraphData, first, last
 	if data.ShowS9705 && data.HasS9705 {
 		low, high, found := seriesExtent(data.S9705Hz, first, last)
 		graph.hz.update(now, low, high, found, view, fit, graph.YFrozen)
+	}
+	if data.ShowDetector && data.ShowDetectorDerived {
+		low, high, found := seriesExtent(data.DetectorDerived, first, last)
+		graph.detectorDerived.update(now, low, high, found, view, fit, graph.YFrozen)
+	}
+	if data.ShowS9705 && data.HasS9705 && data.ShowS9705Derived {
+		low, high, found := seriesExtent(data.S9705Derived, first, last)
+		graph.s9705Derived.update(now, low, high, found, view, fit, graph.YFrozen)
 	}
 	if fit {
 		graph.YFrozen, graph.fitRequested = true, false
@@ -583,6 +624,36 @@ func (graph *Graph) drawGrid(gtx layout.Context, theme *material.Theme, area plo
 // drawHzAxis labels the S9705's Hz axis on the right in its colour, with
 // grid lines across the plot when gridLines is set (the fA axis is hidden).
 func drawHzAxis(gtx layout.Context, theme *material.Theme, area plotArea, gridLines bool) {
+	drawAxisLabels(gtx, theme, area, float32(area.rect.Max.X+gtx.Dp(8)), 0, colourS9705, 12, gridLines)
+	drawText(gtx, theme, "Hz", float32(area.rect.Max.X-gtx.Dp(4)), float32(area.rect.Min.Y)-float32(gtx.Dp(1)), 1, 1,
+		colourS9705, 11)
+}
+
+// drawDerivedAxis labels a Processed trace axis just inside the plot, on the
+// left edge or the right edge (onRight), in the trace's colour, with its unit
+// at the top; the labels sit over the plot, so the margins stay as they are.
+// A faint line in the same colour marks zero when it is in view.
+func drawDerivedAxis(gtx layout.Context, theme *material.Theme, area plotArea, unitText string, colour color.NRGBA,
+	onRight bool) {
+	if area.rowVisible(area.yPrecise(0)) {
+		zeroColour := colour
+		zeroColour.A = 70
+		row := area.y(0)
+		fillRect(gtx, f32.Pt(float32(area.rect.Min.X), row), f32.Pt(float32(area.rect.Max.X), row+1), zeroColour)
+	}
+	labelX, alignX := float32(area.rect.Min.X+gtx.Dp(4)), float32(0)
+	if onRight {
+		labelX, alignX = float32(area.rect.Max.X-gtx.Dp(4)), 1
+	}
+	drawAxisLabels(gtx, theme, area, labelX, alignX, colour, 11, false)
+	drawText(gtx, theme, unitText, labelX, float32(area.rect.Min.Y+gtx.Dp(2)), alignX, 0, colour, 11)
+}
+
+// drawAxisLabels writes the values of a value axis at its grid rows, at
+// labelX (alignX as for drawText), with grid lines across the plot when
+// gridLines is set.
+func drawAxisLabels(gtx layout.Context, theme *material.Theme, area plotArea, labelX, alignX float32,
+	colour color.NRGBA, size unit.Sp, gridLines bool) {
 	step := niceStep(area.valueHigh-area.valueLow, max(area.rect.Dy()/gtx.Dp(46), 2))
 	decimals := max(0, int(-math.Floor(math.Log10(step))))
 	for value := math.Ceil(area.valueLow/step) * step; value <= area.valueHigh; value += step {
@@ -590,11 +661,8 @@ func drawHzAxis(gtx layout.Context, theme *material.Theme, area plotArea, gridLi
 		if gridLines {
 			fillRect(gtx, f32.Pt(float32(area.rect.Min.X), row), f32.Pt(float32(area.rect.Max.X), row+1), colourGrid)
 		}
-		drawText(gtx, theme, formatFemtoamps(value, decimals), float32(area.rect.Max.X+gtx.Dp(8)), row, 0, 0.5,
-			colourS9705, 12)
+		drawText(gtx, theme, formatFemtoamps(value, decimals), labelX, row, alignX, 0.5, colour, size)
 	}
-	drawText(gtx, theme, "Hz", float32(area.rect.Max.X-gtx.Dp(4)), float32(area.rect.Min.Y)-float32(gtx.Dp(1)), 1, 1,
-		colourS9705, 11)
 }
 
 // strokeSeries draws a series as a line, broken at missing samples. With
@@ -757,22 +825,36 @@ func drawTimedMeans(gtx layout.Context, theme *material.Theme, area plotArea, da
 	}
 }
 
-// drawFlags draws each user flag as a vertical line with its text near the
-// top of the plot, over the traces.
+// drawFlags draws each flag and temperature mark as a vertical line with its
+// label (flagLabel) near the top of the plot, over the traces.
 func drawFlags(gtx layout.Context, theme *material.Theme, area plotArea, flags []UserFlag) {
 	top, bottom := float32(area.rect.Min.Y), float32(area.rect.Max.Y)
 	for _, flag := range flags {
 		x := area.x(float64(flag.Index) / samplesPerSecond)
 		fillRect(gtx, f32.Pt(x-1, top), f32.Pt(x+1, bottom), colourFlag)
-		if flag.Text != "" {
-			drawText(gtx, theme, flag.Text, x+float32(gtx.Dp(8)), top+float32(gtx.Dp(28)), 0, 0, colourFlag, 12,
+		if label := flagLabel(flag); label != "" {
+			drawText(gtx, theme, label, x+float32(gtx.Dp(8)), top+float32(gtx.Dp(28)), 0, 0, colourFlag, 12,
 				colourReadoutBack)
 		}
 	}
 }
 
+// flagLabel is a flag's text with its ADC temperature, if it has one, after
+// " · " (just the temperature without text).
+func flagLabel(flag UserFlag) string {
+	if math.IsNaN(flag.TempC) {
+		return flag.Text
+	}
+	temp := fmt.Sprintf("%.2f °C", flag.TempC)
+	if flag.Text == "" {
+		return temp
+	}
+	return flag.Text + " · " + temp
+}
+
 // drawReadout draws the cursor line and a box with time, raw and processed
-// values at the sample under the mouse.
+// (filtered) values, the S9705 and the shown Processed traces at the sample
+// under the mouse.
 func (graph *Graph) drawReadout(gtx layout.Context, theme *material.Theme, area plotArea, data GraphData) {
 	fillRect(gtx, f32.Pt(graph.hoverX, float32(area.rect.Min.Y)), f32.Pt(graph.hoverX+1, float32(area.rect.Max.Y)),
 		colourCursor)
@@ -785,7 +867,7 @@ func (graph *Graph) drawReadout(gtx layout.Context, theme *material.Theme, area 
 	if data.ShowDetector {
 		lines = append(lines, "raw "+formatValue(data.Raw[index]))
 		if index < len(data.Processed) {
-			lines = append(lines, "processed "+formatValue(data.Processed[index]))
+			lines = append(lines, "filtered "+formatValue(data.Processed[index]))
 		}
 		if index < len(data.Rejected) && data.Rejected[index] {
 			lines = append(lines, "rejected")
@@ -793,6 +875,13 @@ func (graph *Graph) drawReadout(gtx layout.Context, theme *material.Theme, area 
 	}
 	if data.ShowS9705 && index < len(data.S9705Hz) && !math.IsNaN(data.S9705Hz[index]) {
 		lines = append(lines, "S9705 "+formatFemtoamps(data.S9705Hz[index], 2)+" Hz")
+	}
+	if data.ShowDetector && data.ShowDetectorDerived && index < len(data.DetectorDerived) &&
+		!math.IsNaN(data.DetectorDerived[index]) {
+		lines = append(lines, "processed "+formatFemtoamps(data.DetectorDerived[index], 2)+" "+data.DetectorUnit)
+	}
+	if data.ShowS9705 && data.ShowS9705Derived && index < len(data.S9705Derived) && !math.IsNaN(data.S9705Derived[index]) {
+		lines = append(lines, "S9705 processed "+formatFemtoamps(data.S9705Derived[index], 2)+" "+data.S9705Unit)
 	}
 	text := strings.Join(lines, "\n")
 	x := graph.hoverX + float32(gtx.Dp(10))
