@@ -178,27 +178,21 @@ type controlWidgets struct {
 	profiles []widget.Clickable
 }
 
-// layoutControlPanel: the outputs as on/off buttons, then the heater and
-// read-out commands, in rows.
-func (application *App) layoutControlPanel(gtx C) D {
+// layoutOutputButtons: the pump and the red and blue LEDs as on/off
+// buttons of equal width, in one row (on the Acquisition tab).
+func (application *App) layoutOutputButtons(gtx C) D {
 	widgets := &application.widgets.control
 	for index := range widgets.outputs {
 		for widgets.outputs[index].Clicked(gtx) {
 			application.toggleOutput(index)
 		}
 	}
-	for index := range widgets.commands {
-		for widgets.commands[index].Clicked(gtx) {
-			application.pressControl(index)
-		}
-	}
-	for widgets.calZero.Clicked(gtx) {
-		application.calibrateZero()
-	}
-
 	var outputs []layout.FlexChild
 	for index, output := range boardOutputList {
-		outputs = append(outputs, layout.Rigid(func(gtx C) D {
+		if index > 0 {
+			outputs = append(outputs, layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout))
+		}
+		outputs = append(outputs, layout.Flexed(1, func(gtx C) D {
 			caption, background := output.label+": ?", colourMuted
 			if application.outputsKnown {
 				if output.on(application.outputs) {
@@ -212,8 +206,23 @@ func (application *App) layoutControlPanel(gtx C) D {
 			}
 			style := application.smallButtonStyle(&widgets.outputs[index], caption)
 			style.Background = background
-			return layout.Inset{Right: unit.Dp(6)}.Layout(gtx, style.Layout)
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return style.Layout(gtx)
 		}))
+	}
+	return layout.Flex{}.Layout(gtx, outputs...)
+}
+
+// layoutControlPanel: the heater and read-out commands, in rows.
+func (application *App) layoutControlPanel(gtx C) D {
+	widgets := &application.widgets.control
+	for index := range widgets.commands {
+		for widgets.commands[index].Clicked(gtx) {
+			application.pressControl(index)
+		}
+	}
+	for widgets.calZero.Clicked(gtx) {
+		application.calibrateZero()
 	}
 
 	commandRow := func(from, to int, extra ...layout.FlexChild) layout.Widget {
@@ -242,7 +251,6 @@ func (application *App) layoutControlPanel(gtx C) D {
 		return layout.Rigid(func(gtx C) D { return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, widget) })
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		row(func(gtx C) D { return layout.Flex{}.Layout(gtx, outputs...) }),
 		row(commandRow(0, 2, calZero)),
 		row(commandRow(2, len(controlCommands))),
 	)

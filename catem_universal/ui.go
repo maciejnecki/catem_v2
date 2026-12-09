@@ -1530,8 +1530,8 @@ func (application *App) layoutPanelTabs(gtx C) D {
 		processing = "Processing"
 	}
 	tabs := []layout.FlexChild{
-		tab(&widgets.filterTab, panelTabFilters, "Filter Setup"),
 		tab(&widgets.acquisitionTab, panelTabAcquisition, "Acquisition"),
+		tab(&widgets.filterTab, panelTabFilters, "Filter Setup"),
 		tab(&widgets.processingTab, panelTabProcessing, processing),
 	}
 	if application.heaterTabsShown() {
@@ -1559,7 +1559,7 @@ func (application *App) tabUnderline(gtx C, active bool) D {
 // layoutAcquisition: the Acquisition card with Start / Stop acquisition,
 // green to start, amber to stop, disabled with no sensor; during a cycle it
 // aborts the cycle. With the heater firmware, Calibrate system / Start Cycle
-// below it.
+// below it, then the Pump, Red LED and Blue LED buttons.
 func (application *App) layoutAcquisition(gtx C) D {
 	widgets := application.widgets
 	if widgets.startStop.Clicked(gtx) {
@@ -1593,6 +1593,12 @@ func (application *App) layoutAcquisition(gtx C) D {
 					return D{}
 				}
 				return application.cycleSlotButton(gtx, &widgets.cycleSlot)
+			}),
+			layout.Rigid(func(gtx C) D {
+				if !application.heaterTabsShown() {
+					return D{}
+				}
+				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, application.layoutOutputButtons)
 			}),
 		)
 	})
