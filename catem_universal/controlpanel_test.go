@@ -140,3 +140,28 @@ func TestCalibrateZero(test *testing.T) {
 		test.Errorf("sent %q\nwant %q", link.sent, want)
 	}
 }
+
+// Calibrate asks first, then resets the model, saves and starts the learning
+// run; never while the heater runs or fits.
+func TestRecalibrate(test *testing.T) {
+	application, link := cycleBench(test, "3.0.0+heater")
+	receive(test, application, "@hs,HOLD,37.000,37.00,1,1,0,0,fast,10,1800,0,")
+	application.recalibrate()
+	if application.widgets.confirmOpen || len(link.sent) != 0 {
+		test.Fatalf("calibrating during a run: sent %q", link.sent)
+	}
+	receive(test, application, "@hs,WATCH,30.000,37.00,1,1,1,0,-,0,1800,0,")
+	application.recalibrate()
+	if application.widgets.confirmOpen || len(link.sent) != 0 {
+		test.Fatalf("calibrating during the loss-law fit: sent %q", link.sent)
+	}
+	receive(test, application, idleCalibrated)
+	application.recalibrate()
+	if !application.widgets.confirmOpen || len(link.sent) != 0 {
+		test.Fatalf("no question first: sent %q", link.sent)
+	}
+	application.confirm()
+	if want := []string{"reset", "save", "start"}; !slices.Equal(link.sent, want) {
+		test.Errorf("sent %q\nwant %q", link.sent, want)
+	}
+}

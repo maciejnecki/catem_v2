@@ -151,6 +151,38 @@ func (application *App) calibrateZero() {
 		})
 }
 
+// recalibrateFree: a new learning run can start only while the heater is
+// idle (no loss-law fit running), with no acquisition or cycle.
+func (application *App) recalibrateFree() bool {
+	return application.connected && application.heaterIdle() && !application.cycleActive &&
+		!application.session.Active && application.pendingCycle == ""
+}
+
+// recalibrate asks, then discards the active profile's learned model and
+// starts a learning run: "reset" clears k, R_ba, post_rise and the loss law,
+// "save" stores the cleared profile, "start" on the now uncalibrated board
+// runs the learning run, which saves its results itself when it ends.
+func (application *App) recalibrate() {
+	if !application.recalibrateFree() {
+		return
+	}
+	config := application.boardConfig
+	application.openConfirm("Calibrate profile",
+		fmt.Sprintf("Discard the learned values of profile #%d %s and start a learning run? The block is "+
+			"heated to %.2f °C, held for %.0f s, then the heat-loss law is fitted for 60 min while it cools. "+
+			"The block must be at room temperature and not drifting. The old values are lost.",
+			config.ProfileID, config.ProfileName, config.Setpoint, config.HoldS),
+		"Reset and calibrate", func() {
+			if !application.recalibrateFree() {
+				return
+			}
+			for _, command := range []string{"reset", "save", "start"} {
+				application.send(command)
+			}
+			application.message = "Calibration started: learned values reset."
+		})
+}
+
 // selectProfile asks before switching the board to another block profile:
 // the board loads that profile's settings and model.
 func (application *App) selectProfile(profile BoardProfile) {
@@ -175,6 +207,7 @@ type controlWidgets struct {
 	outputs  [3]widget.Clickable
 	commands [6]widget.Clickable
 	calZero  widget.Clickable
+	recal    widget.Clickable
 	profiles []widget.Clickable
 }
 
@@ -224,6 +257,9 @@ func (application *App) layoutControlPanel(gtx C) D {
 	for widgets.calZero.Clicked(gtx) {
 		application.calibrateZero()
 	}
+	for widgets.recal.Clicked(gtx) {
+		application.recalibrate()
+	}
 
 	commandRow := func(from, to int, extra ...layout.FlexChild) layout.Widget {
 		return func(gtx C) D {
@@ -247,11 +283,19 @@ func (application *App) layoutControlPanel(gtx C) D {
 		}
 		return application.smallButton(gtx, &widgets.calZero, "Cal 0.0 °C")
 	})
+	recal := layout.Rigid(func(gtx C) D {
+		if !application.recalibrateFree() {
+			gtx = gtx.Disabled()
+		}
+		return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
+			return application.smallButton(gtx, &widgets.recal, "Calibrate")
+		})
+	})
 	row := func(widget layout.Widget) layout.FlexChild {
 		return layout.Rigid(func(gtx C) D { return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, widget) })
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		row(commandRow(0, 2, calZero)),
+		row(commandRow(0, 2, calZero, recal)),
 		row(commandRow(2, len(controlCommands))),
 	)
 }
