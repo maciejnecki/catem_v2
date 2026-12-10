@@ -22,3 +22,4 @@ bool ble_link_connected(void);
 // Sends the whole line now, split to the connection's packet size, or
 // nothing: it goes only if the stack has buffers free for all of it.
 bool ble_link_send(const char* text, size_t length);
+

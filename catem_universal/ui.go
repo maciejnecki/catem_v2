@@ -95,10 +95,12 @@ type controls struct {
 	tempInterval                                stepper
 	dialogStart, dialogCancel                   widget.Clickable
 	dialogOpen, dialogFocus                     bool
+	dialogCycle                                 bool
 	dialogScrim                                 int
 	simulate, simulateInsert, bluetooth         widget.Clickable
 	flagText                                    widget.Editor
 	flagButton                                  widget.Clickable
+	heaterControls
 }
 
 // s9705DisplaySamples is the status line's S9705 window: 10 s, so 2-10 Hz
@@ -110,6 +112,8 @@ const (
 	panelTabFilters     = "filters"
 	panelTabAcquisition = "acquisition"
 	panelTabProcessing  = "processing"
+	panelTabHeater      = "heater"
+	panelTabBoard       = "board"
 )
 
 // Timed-average modes (values of the mode radio buttons).
@@ -153,6 +157,7 @@ func newControls(settings AppSettings) *controls {
 	widgets.resultsList.Axis = layout.Vertical
 	widgets.mainList.Axis = layout.Vertical
 	widgets.toolbarList.Alignment = layout.Middle
+	widgets.initHeaterControls()
 	return widgets
 }
 
@@ -171,6 +176,7 @@ func (application *App) layoutWindow(gtx C) D {
 		}),
 	)
 	application.layoutNameDialog(gtx)
+	application.layoutConfirmDialog(gtx)
 	return dimensions
 }
 
@@ -193,8 +199,16 @@ func (application *App) handleKeys(gtx C) {
 			continue
 		}
 		if keyEvent.Name == key.NameSpace {
-			if !application.widgets.dialogOpen && !application.editingText(gtx) {
+			if !application.widgets.dialogOpen && !application.widgets.confirmOpen && !application.editingText(gtx) {
 				application.placeFlag()
+			}
+			continue
+		}
+		if application.widgets.confirmOpen {
+			if keyEvent.Name == key.NameEscape {
+				application.widgets.confirmOpen = false
+			} else {
+				application.confirm()
 			}
 			continue
 		}
@@ -214,6 +228,10 @@ func (application *App) handleKeys(gtx C) {
 			gtx.Execute(key.FocusCmd{})
 			continue
 		}
+		if application.editingHeaterText(gtx) {
+			gtx.Execute(key.FocusCmd{})
+			continue
+		}
 		if index, row, editing := application.focusedNote(gtx); editing {
 			application.session.SetNote(index, row.note.Text())
 			gtx.Execute(key.FocusCmd{})
@@ -223,11 +241,11 @@ func (application *App) handleKeys(gtx C) {
 	}
 }
 
-// editingText reports whether a text field in the window (User Flag or a
-// result note) has the focus.
+// editingText reports whether a text field in the window (User Flag, a
+// result note or a heater setting) has the focus.
 func (application *App) editingText(gtx C) bool {
 	_, _, editingNote := application.focusedNote(gtx)
-	return editingNote || gtx.Focused(&application.widgets.flagText)
+	return editingNote || gtx.Focused(&application.widgets.flagText) || application.editingHeaterText(gtx)
 }
 
 // focusedNote returns the table row whose note editor has the focus.
@@ -1416,8 +1434,6 @@ func (application *App) updateNote(gtx C, index int, row *resultRow) {
 // rejection, filters) and Data Processing (the Processed trace); each tab scrolls
 // on its own.
 func (application *App) layoutPanel(gtx C) D {
-	width := gtx.Dp(400)
-	gtx.Constraints.Min.X, gtx.Constraints.Max.X = width, width
 	widgets := application.widgets
 	if widgets.filterTab.Clicked(gtx) {
 		widgets.panelTab = panelTabFilters
@@ -1427,6 +1443,24 @@ func (application *App) layoutPanel(gtx C) D {
 	}
 	if widgets.processingTab.Clicked(gtx) {
 		widgets.panelTab = panelTabProcessing
+	}
+	if widgets.heaterTab.Clicked(gtx) {
+		widgets.panelTab = panelTabHeater
+	}
+	if widgets.boardTab.Clicked(gtx) {
+		widgets.panelTab = panelTabBoard
+	}
+	heaterTab := widgets.panelTab == panelTabHeater || widgets.panelTab == panelTabBoard
+	if heaterTab && !application.heaterTabsShown() {
+		widgets.panelTab = panelTabAcquisition
+	}
+	width := gtx.Dp(unit.Dp(application.panelWidth()))
+	gtx.Constraints.Min.X, gtx.Constraints.Max.X = width, width
+	if widgets.panelTab == panelTabHeater {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(application.layoutPanelTabs),
+			layout.Flexed(1, application.layoutHeaterTab),
+		)
 	}
 	list := &widgets.acquisitionList
 	sections := []layout.Widget{
@@ -1446,6 +1480,10 @@ func (application *App) layoutPanel(gtx C) D {
 		list = &widgets.processingList
 		sections = []layout.Widget{application.layoutProcessedTrace}
 	}
+	if widgets.panelTab == panelTabBoard {
+		list = &widgets.filterList
+		sections = []layout.Widget{application.layoutBoardSettings}
+	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(application.layoutPanelTabs),
 		layout.Flexed(1, func(gtx C) D {
@@ -1455,9 +1493,9 @@ func (application *App) layoutPanel(gtx C) D {
 	)
 }
 
-// layoutPanelTabs: the three tabs side by side as labels over a thin grey
-// line; the open tab in bold blue with a thick blue underline, the other in
-// grey, darker under the pointer.
+// layoutPanelTabs: the tabs (five with the heater firmware) side by side as
+// labels over a thin grey line; the open tab in bold blue with a thick blue
+// underline, the others in grey, darker under the pointer.
 func (application *App) layoutPanelTabs(gtx C) D {
 	widgets := application.widgets
 	tab := func(button *widget.Clickable, value, caption string) layout.FlexChild {
@@ -1485,12 +1523,23 @@ func (application *App) layoutPanelTabs(gtx C) D {
 			})
 		})
 	}
+	// With the heater's two tabs as well, the processing tab's caption is
+	// shortened so that five tabs fit the column.
+	processing := "Data Processing"
+	if application.heaterTabsShown() {
+		processing = "Processing"
+	}
+	tabs := []layout.FlexChild{
+		tab(&widgets.acquisitionTab, panelTabAcquisition, "Acquisition"),
+		tab(&widgets.filterTab, panelTabFilters, "Filter Setup"),
+		tab(&widgets.processingTab, panelTabProcessing, processing),
+	}
+	if application.heaterTabsShown() {
+		tabs = append(tabs, tab(&widgets.heaterTab, panelTabHeater, "Heater"),
+			tab(&widgets.boardTab, panelTabBoard, "Settings"))
+	}
 	return layout.Inset{Left: unit.Dp(6), Right: unit.Dp(6)}.Layout(gtx, func(gtx C) D {
-		return layout.Flex{}.Layout(gtx,
-			tab(&widgets.filterTab, panelTabFilters, "Filter Setup"),
-			tab(&widgets.acquisitionTab, panelTabAcquisition, "Acquisition"),
-			tab(&widgets.processingTab, panelTabProcessing, "Data Processing"),
-		)
+		return layout.Flex{}.Layout(gtx, tabs...)
 	})
 }
 
@@ -1508,7 +1557,9 @@ func (application *App) tabUnderline(gtx C, active bool) D {
 }
 
 // layoutAcquisition: the Acquisition card with Start / Stop acquisition,
-// green to start, amber to stop, disabled with no sensor.
+// green to start, amber to stop, disabled with no sensor; during a cycle it
+// aborts the cycle. With the heater firmware, Calibrate system / Start Cycle
+// below it, then the Pump, Red LED and Blue LED buttons.
 func (application *App) layoutAcquisition(gtx C) D {
 	widgets := application.widgets
 	if widgets.startStop.Clicked(gtx) {
@@ -1518,18 +1569,38 @@ func (application *App) layoutAcquisition(gtx C) D {
 	return application.card(gtx, "Acquisition", func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		caption := "Start acquisition"
-		if recording {
+		switch {
+		case application.cycleActive:
+			caption = "Abort cycle"
+		case recording:
 			caption = "Stop acquisition"
 		}
-		button := material.Button(application.theme, &widgets.startStop, caption)
-		button.Background = colourGood
-		if recording {
-			button.Background = colourWarning
-		}
-		if !recording && !application.connected {
-			gtx = gtx.Disabled()
-		}
-		return button.Layout(gtx)
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				button := material.Button(application.theme, &widgets.startStop, caption)
+				button.Background = colourGood
+				if recording {
+					button.Background = colourWarning
+				}
+				if !recording && (!application.connected || application.pendingCycle != "") {
+					gtx = gtx.Disabled()
+				}
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				return button.Layout(gtx)
+			}),
+			layout.Rigid(func(gtx C) D {
+				if application.cycleActive {
+					return D{}
+				}
+				return application.cycleSlotButton(gtx, &widgets.cycleSlot)
+			}),
+			layout.Rigid(func(gtx C) D {
+				if !application.heaterTabsShown() {
+					return D{}
+				}
+				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, application.layoutOutputButtons)
+			}),
+		)
 	})
 }
 
@@ -2233,6 +2304,10 @@ func (application *App) layoutNameDialog(gtx C) {
 	// Texts: purpose, resulting file name and the automatic acquisition settings
 	testName := sanitiseTestName(widgets.testName.Text())
 	title := "Start acquisition"
+	startCaption := "Start (Enter)"
+	if widgets.dialogCycle {
+		title, startCaption = "Start cycle", "Start cycle (Enter)"
+	}
 	preview := "Type a test name: letters, digits, - _ . (other characters become _)."
 	if testName != "" {
 		stamp := time.Now().Format("20060102_150405") + "_" + testName
@@ -2256,10 +2331,20 @@ func (application *App) layoutNameDialog(gtx C) {
 				}),
 				layout.Rigid(application.text(preview, colourMuted)),
 				layout.Rigid(func(gtx C) D {
+					if widgets.dialogCycle {
+						return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, application.text(
+							"The heater starts and the recording runs until the hold completes; then the "+
+								"stream stops, the files close and the heater goes idle.", colourMuted))
+					}
 					return layout.Inset{Top: unit.Dp(8)}.Layout(gtx,
 						material.CheckBox(application.theme, &widgets.dialogAuto, autoLabel).Layout)
 				}),
-				layout.Rigid(application.text("Auto settings are set in the Timed average panel.", colourMuted)),
+				layout.Rigid(func(gtx C) D {
+					if widgets.dialogCycle {
+						return D{}
+					}
+					return application.text("Auto settings are set in the Timed average panel.", colourMuted)(gtx)
+				}),
 				layout.Rigid(application.layoutPeriodicTemp),
 				layout.Rigid(func(gtx C) D {
 					return layout.Inset{Top: unit.Dp(10)}.Layout(gtx, func(gtx C) D {
@@ -2273,7 +2358,7 @@ func (application *App) layoutNameDialog(gtx C) {
 								if testName == "" {
 									gtx = gtx.Disabled()
 								}
-								return material.Button(application.theme, &widgets.dialogStart, "Start (Enter)").Layout(gtx)
+								return material.Button(application.theme, &widgets.dialogStart, startCaption).Layout(gtx)
 							}),
 						)
 					})

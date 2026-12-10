@@ -8,6 +8,11 @@
 // is asked for before each acquisition. Live View streams and
 // processes the same way but saves nothing. Open trace loads a saved raw CSV
 // back into the graph to review it with the processing settings.
+//
+// With the combined heater + optical firmware (CATEM_Heater_Optical) the
+// board also runs the block heater: the Heater tab shows its console and
+// takes commands, the Settings tab sets its setpoint, hold time and block,
+// and Start Cycle records one whole heat-and-hold test (heater.go).
 package main
 
 import (
@@ -39,6 +44,7 @@ type App struct {
 	widgets   *controls
 
 	pico        *Pico
+	link        commandSender
 	connected   bool
 	simulating  bool
 	bluetooth   bool
@@ -66,6 +72,21 @@ type App struct {
 
 	stopRequested    time.Time
 	lastPeriodicTemp time.Time
+
+	// The heater (combined firmware only): its last @hs and @cfg, the cycle
+	// whose files are open, a "cycle" sent and not yet answered (its test
+	// name), and the console with its daily log
+	heater            HeaterStatus
+	heaterKnown       bool
+	boardConfig       BoardConfig
+	cycleActive       bool
+	pendingCycle      string
+	pendingCycleSince time.Time
+	outputs           BoardOutputs
+	outputsKnown      bool
+	profiles          []BoardProfile
+	console           Console
+	consoleLog        *ConsoleLog
 }
 
 // openedTrace is the outcome of the Open trace file dialog: the session read
@@ -118,6 +139,8 @@ func newApp(window *app.Window, directory string) *App {
 		openedTraces: make(chan openedTrace, 1),
 	}
 	application.pico = NewPico(window.Invalidate)
+	application.link = application.pico
+	application.consoleLog = NewConsoleLog(directory)
 	return application
 }
 
@@ -153,6 +176,9 @@ func (application *App) update() {
 		application.handlePicoEvent(event)
 	}
 	application.receiveTrace()
+	now := time.Now()
+	application.checkPendingCycle(now)
+	application.consoleLog.FlushIfDue(now)
 	application.processor.Update(application.session.Raw, application.settings.Processing)
 	application.stability = Stability{}
 	if application.session.Active {
@@ -185,7 +211,7 @@ func (application *App) stepPeriodicTemp() {
 	}
 	application.lastPeriodicTemp = now
 	if application.session.RequestTemp() {
-		application.pico.Send("temp")
+		application.link.Send("temp")
 	}
 }
 
@@ -196,7 +222,7 @@ func (application *App) requestStop() {
 		return
 	}
 	if application.session.RequestStop() {
-		application.pico.Send("temp")
+		application.link.Send("temp")
 	}
 	application.stopRequested = time.Now()
 	time.AfterFunc(tempWait, application.window.Invalidate)
@@ -271,6 +297,7 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 		}
 	case "disconnected":
 		application.connected = false
+		application.heaterKnown, application.outputsKnown = false, false
 		application.picoState = "disconnected"
 		if application.message == checkRunningMessage {
 			application.message = "ADC check: the sensor disconnected before replying."
@@ -281,11 +308,16 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 	case "state":
 		application.picoState, application.picoVersion = event.State, event.Version
 		switch {
+		case session.Active && event.State == "idle" && application.cycleActive:
+			application.endCycleSession("the board finished it while disconnected")
 		case session.Active && event.State == "idle":
-			application.pico.Send("cont")
+			application.send("cont")
 		case !session.Active && event.State == "cont":
-			application.pico.Send("stop")
+			application.send(application.opticalStop())
 			application.picoState = "idle"
+		}
+		if application.heaterFirmware() {
+			application.refreshBoard()
 		}
 	case "temp":
 		if session.Active {
@@ -309,12 +341,28 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 			session.Gaps, session.Timeouts, session.Dropped = event.Gaps, event.Timeouts, event.Dropped
 		}
 	case "error":
-		if strings.HasPrefix(event.Text, "@err,busy") && session.Active {
+		if application.cycleRefusal(event.Text) {
+			return
+		}
+		if strings.HasPrefix(event.Text, "@err,busy") && session.Active && !application.cycleActive {
 			session.Stop()
 		}
 		application.message = "Sensor: " + event.Text
 	case "check":
 		application.message = event.Text
+	case "console":
+		application.addConsole(false, event.Text)
+	case "hs":
+		application.handleHeaterStatus(event.Heater)
+	case "cfg":
+		application.boardConfig = event.Config
+		application.widgets.board.Receive(event.Config)
+	case "cycle":
+		application.handleCycleEvent(event)
+	case "outputs":
+		application.outputs, application.outputsKnown = event.Outputs, true
+	case "profiles":
+		application.profiles = event.Profiles
 	}
 }
 
@@ -328,7 +376,7 @@ func (application *App) checkADC() {
 		return
 	}
 	application.message = checkRunningMessage
-	application.pico.Send("check")
+	application.send("check")
 }
 
 // canCheckADC reports whether the ADC check can run now.
@@ -336,9 +384,13 @@ func (application *App) canCheckADC() bool {
 	return application.connected && !application.simulating && !application.session.Active
 }
 
-// toggleSession stops an acquisition, or asks for the test name to start one
-// (from Live View too, which then switches to recording).
+// toggleSession stops an acquisition (aborts a cycle), or asks for the test
+// name to start one (from Live View too, which then switches to recording).
 func (application *App) toggleSession() {
+	if application.cycleActive {
+		application.abortCycle()
+		return
+	}
 	if application.recording() {
 		application.requestStop()
 		return
@@ -350,12 +402,17 @@ func (application *App) toggleSession() {
 	application.openNameDialog()
 }
 
-// stopSession stops the Pico's stream, closes the files and ends any
-// automatic acquisition, at once (requestStop first takes the stop's ADC
-// temperature).
+// stopSession stops the Pico's stream (a cycle: aborts it), closes the files
+// and ends any automatic acquisition, at once (requestStop first takes the
+// stop's ADC temperature).
 func (application *App) stopSession() {
 	application.stopRequested = time.Time{}
-	application.pico.Send("stop")
+	if application.cycleActive {
+		application.send("cycle abort")
+		application.cycleActive = false
+	} else {
+		application.send(application.opticalStop())
+	}
 	application.session.Stop()
 	application.picoState = "idle"
 	application.auto = nil
@@ -409,7 +466,7 @@ func (application *App) startSession(testName string, live bool) bool {
 	application.message = ""
 	application.processor = Processor{}
 	application.graph.Follow = true
-	application.pico.Send("cont")
+	application.send("cont")
 	return true
 }
 
@@ -427,7 +484,7 @@ func (application *App) recordFromLiveView(testName string) bool {
 		application.message = err.Error()
 		return false
 	}
-	application.pico.Send("temp")
+	application.link.Send("temp")
 	application.message = ""
 	application.resetView()
 	return true
@@ -494,6 +551,7 @@ func (application *App) receiveTrace() {
 // openNameDialog asks for the test name before a new acquisition.
 func (application *App) openNameDialog() {
 	widgets := application.widgets
+	widgets.dialogCycle = false
 	widgets.dialogOpen, widgets.dialogFocus = true, true
 }
 
@@ -508,6 +566,10 @@ func (application *App) confirmNameDialog() {
 		return
 	}
 	widgets.dialogOpen = false
+	if widgets.dialogCycle {
+		application.requestCycle(testName)
+		return
+	}
 	started := false
 	if application.liveViewing() {
 		started = application.recordFromLiveView(testName)
@@ -536,7 +598,7 @@ func (application *App) startTimed() {
 func (application *App) placeFlag() {
 	if application.recording() {
 		if application.session.AddFlag(strings.TrimSpace(application.widgets.flagText.Text())) {
-			application.pico.Send("temp")
+			application.link.Send("temp")
 		}
 	}
 }
@@ -580,12 +642,17 @@ func (application *App) toggleBluetooth() {
 	application.pico.SetBluetooth(true)
 }
 
-// shutdown stops the Pico's stream and closes the files when the window closes.
+// shutdown stops the Pico's stream and closes the files when the window
+// closes. A cycle keeps running on the board: its heater finishes the hold
+// on its own; only the recording ends.
 func (application *App) shutdown() {
 	if application.session.Active {
-		application.pico.Send("stop")
-		time.Sleep(300 * time.Millisecond)
+		if !application.cycleActive {
+			application.send(application.opticalStop())
+			time.Sleep(300 * time.Millisecond)
+		}
 		application.session.Stop()
 	}
+	application.consoleLog.Close()
 	saveSettings(application.directory, application.settings)
 }
