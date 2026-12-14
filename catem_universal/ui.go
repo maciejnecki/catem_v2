@@ -98,6 +98,7 @@ type controls struct {
 	dialogCycle                                 bool
 	dialogScrim                                 int
 	simulate, simulateInsert, bluetooth         widget.Clickable
+	update                                      widget.Clickable
 	flagText                                    widget.Editor
 	flagButton                                  widget.Clickable
 	heaterControls
@@ -450,10 +451,13 @@ func (application *App) layoutHeader(gtx C) D {
 	if application.widgets.simulateInsert.Clicked(gtx) && application.simulating {
 		application.pico.Send("insert")
 	}
+	if application.widgets.update.Clicked(gtx) {
+		application.startUpdate()
+	}
 	return application.card(gtx, "", func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx C) D {
-				label := material.H6(application.theme, "CATEM universal")
+				label := material.H6(application.theme, "CATEM universal "+appVersion)
 				return layout.Inset{Right: unit.Dp(20)}.Layout(gtx, label.Layout)
 			}),
 			layout.Flexed(1, func(gtx C) D {
@@ -476,6 +480,11 @@ func (application *App) layoutHeader(gtx C) D {
 					lines = append(lines, layout.Rigid(application.text(
 						"LIVE VIEW: nothing is saved. Start acquisition to record from here.", colourWarning)))
 				}
+				if release := application.updater.release; release != nil && !application.updater.running {
+					lines = append(lines, layout.Rigid(application.text(
+						"Version "+release.Version()+" is available; it can be installed while nothing runs.",
+						colourGood)))
+				}
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, lines...)
 			}),
 			layout.Rigid(application.layoutOpenTraceButton),
@@ -483,8 +492,23 @@ func (application *App) layoutHeader(gtx C) D {
 			layout.Rigid(application.layoutBluetoothButton),
 			layout.Rigid(application.layoutSimulationButtons),
 			layout.Rigid(application.layoutLiveViewButton),
+			layout.Rigid(application.layoutUpdateButton),
 		)
 	})
+}
+
+// layoutUpdateButton: "Update to X" while a newer release is available;
+// disabled while something runs or the update downloads.
+func (application *App) layoutUpdateButton(gtx C) D {
+	release := application.updater.release
+	if release == nil {
+		return D{}
+	}
+	if !application.canUpdate() {
+		gtx = gtx.Disabled()
+	}
+	button := material.Button(application.theme, &application.widgets.update, "Update to "+release.Version())
+	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
 }
 
 // layoutOpenTraceButton: "Open trace" opens a saved raw CSV for review;
