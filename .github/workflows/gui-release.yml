@@ -1,0 +1,79 @@
+# GUI release: when a pull request that changed catem_universal/ is merged
+# into main, the merged branch name is the version (branch 3.1.1 -> tag
+# v3.1.1). The run checks the code, builds the Windows and Mac binaries with
+# that version, writes checksums.txt and publishes the release the app's
+# self-updater reads. A branch name that is not X.Y.Z, or a tag that already
+# exists, fails the run without a release.
+name: GUI release
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+    paths:
+      - "catem_universal/**"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.pull_request.merged == true
+    # The Mac build needs cgo (Gio, Bluetooth), so it runs on a Mac (arm64);
+    # the Windows binary is cross-compiled there.
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: catem_universal
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+      COMMIT: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      # The merged code on main
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      # The version from the branch name; it must be X.Y.Z (or vX.Y.Z) and
+      # not released yet
+      - name: Read the version
+        run: |
+          if [[ ! "$BRANCH" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Branch '$BRANCH' is not a version (X.Y.Z); no release made."
+            exit 1
+          fi
+          version="${BRANCH#v}"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "::error::Tag v$version already exists; no release made."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # The Go version from go.mod
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: catem_universal/go.mod
+          cache-dependency-path: catem_universal/go.sum
+
+      # The same checks as a local build; a failure stops the release
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      # Both binaries with the version, named as the updater looks for them,
+      # and their SHA-256
+      - name: Build
+        run: |
+          GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui -X main.appVersion=$VERSION" -o catem_universal_windows_amd64.exe .
+          GOOS=darwin GOARCH=arm64 go build -ldflags "-X main.appVersion=$VERSION" -o catem_universal_darwin_arm64 .
+          shasum -a 256 catem_universal_windows_amd64.exe catem_universal_darwin_arm64 > checksums.txt
+          cat checksums.txt
+
+      # The tag on the merge commit and the release with the three files
+      - name: Release
+        run: |
+          gh release create "v$VERSION" \
+            catem_universal_windows_amd64.exe catem_universal_darwin_arm64 checksums.txt \
+            --target "$COMMIT" --title "v$VERSION" --generate-notes
