@@ -22,9 +22,16 @@
 - GUI (inside catem_universal):
   go vet ./...
   go test ./...
-  go build -ldflags "-H windowsgui" -o catem_universal.exe .
+  go build -ldflags "-H windowsgui -X main.appVersion=X.Y.Z" -o catem_universal.exe .
+  Without -X main.appVersion the build is "dev" and never looks for updates.
+
+## GUI release (manual; the app updates itself from these)
+- Tag vX.Y.Z = the GUI version (the same X.Y.Z as -X main.appVersion). Not a pre-release or draft.
+- In catem_universal:
+  GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui -X main.appVersion=X.Y.Z" -o catem_universal_windows_amd64.exe .
+  GOOS=darwin GOARCH=arm64 go build -ldflags "-X main.appVersion=X.Y.Z" -o catem_universal_darwin_arm64 .
+  shasum -a 256 catem_universal_windows_amd64.exe catem_universal_darwin_arm64 > checksums.txt
+  gh release create vX.Y.Z catem_universal_windows_amd64.exe catem_universal_darwin_arm64 checksums.txt
+- The asset names must stay exactly these: the updater finds them by name.
 
 ## Rules
-- Windows only. Do not edit or run build.sh.
-- Do not edit catem_pico/, CATEM_Heater_Optical/ or the original heater sketch.
-- Do not run idf.py flash or monitor unless I ask.

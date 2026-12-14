@@ -87,6 +87,9 @@ type App struct {
 	profiles          []BoardProfile
 	console           Console
 	consoleLog        *ConsoleLog
+
+	// A newer release found at startup and its download (update.go)
+	updater appUpdater
 }
 
 // openedTrace is the outcome of the Open trace file dialog: the session read
@@ -137,10 +140,12 @@ func newApp(window *app.Window, directory string) *App {
 		picoState:    "unknown",
 		explorer:     explorer.NewExplorer(window),
 		openedTraces: make(chan openedTrace, 1),
+		updater:      newAppUpdater(),
 	}
 	application.pico = NewPico(window.Invalidate)
 	application.link = application.pico
 	application.consoleLog = NewConsoleLog(directory)
+	application.startUpdateCheck()
 	return application
 }
 
@@ -176,6 +181,7 @@ func (application *App) update() {
 		application.handlePicoEvent(event)
 	}
 	application.receiveTrace()
+	application.receiveUpdate()
 	now := time.Now()
 	application.checkPendingCycle(now)
 	application.consoleLog.FlushIfDue(now)
