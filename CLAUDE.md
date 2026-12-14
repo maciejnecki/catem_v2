@@ -25,9 +25,12 @@
   go build -ldflags "-H windowsgui -X main.appVersion=X.Y.Z" -o catem_universal.exe .
   Without -X main.appVersion the build is "dev" and never looks for updates.
 
-## GUI release (manual; the app updates itself from these)
+## GUI release (the app updates itself from these)
+- Automatic: .github/workflows/gui-release.yml. Merging a PR that changed catem_universal/ into main releases it;
+  the branch name is the version (branch 3.1.1 -> tag v3.1.1). A branch name that is not X.Y.Z, an existing tag,
+  or a failing go vet / go test fails the run with no release. Do not tag the version by hand before merging.
 - Tag vX.Y.Z = the GUI version (the same X.Y.Z as -X main.appVersion). Not a pre-release or draft.
-- In catem_universal:
+- By hand (if the action cannot run), in catem_universal:
   GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui -X main.appVersion=X.Y.Z" -o catem_universal_windows_amd64.exe .
   GOOS=darwin GOARCH=arm64 go build -ldflags "-X main.appVersion=X.Y.Z" -o catem_universal_darwin_arm64 .
   shasum -a 256 catem_universal_windows_amd64.exe catem_universal_darwin_arm64 > checksums.txt

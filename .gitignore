@@ -8,6 +8,9 @@ esp_firmware/sdkconfig
 esp_firmware/sdkconfig.old
 catem_universal/catem_universal
 catem_universal/catem_universal.exe
+catem_universal/catem_universal_windows_amd64.exe
+catem_universal/catem_universal_darwin_arm64
+catem_universal/checksums.txt
 
 # macOS
 .DS_Store
