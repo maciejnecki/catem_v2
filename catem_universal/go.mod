@@ -6,6 +6,7 @@ require (
 	gioui.org v0.10.3
 	gioui.org/x v0.10.3
 	go.bug.st/serial v1.8.0
+	golang.org/x/exp/shiny v0.0.0-20250408133849-7e4ce0ab07d0
 	tinygo.org/x/bluetooth v0.17.0
 )
 
@@ -23,7 +24,6 @@ require (
 	github.com/tinygo-org/cbgo v0.1.0 // indirect
 	github.com/tinygo-org/pio v0.3.0 // indirect
 	golang.org/x/exp v0.0.0-20260727155853-b88d891fe743 // indirect
-	golang.org/x/exp/shiny v0.0.0-20250408133849-7e4ce0ab07d0 // indirect
 	golang.org/x/image v0.26.0 // indirect
 	golang.org/x/net v0.48.0 // indirect
 	golang.org/x/sys v0.43.0 // indirect

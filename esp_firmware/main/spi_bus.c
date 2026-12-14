@@ -5,13 +5,19 @@
 #include "driver/spi_master.h"
 #include "esp_err.h"
 #include "esp_rom_sys.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #define SPI_HOST_ID SPI2_HOST
 #define SPI_HZ      250000
 
 static spi_device_handle_t device;
+static SemaphoreHandle_t bus_mutex;
 
 void spi_bus_init(void) {
+    if(bus_mutex) return;
+    bus_mutex = xSemaphoreCreateMutex();
+
     // Both chips deselected before the bus starts, so neither drives MISO
     // while the other is spoken to
     gpio_set_level(SPI_PIN_CS_ADS1220, 1);
@@ -19,6 +25,9 @@ void spi_bus_init(void) {
     gpio_config_t chip_selects = {
         .pin_bit_mask = (1ULL << SPI_PIN_CS_ADS1220) | (1ULL << SPI_PIN_CS_MAX31865),
         .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&chip_selects));
     gpio_set_level(SPI_PIN_CS_ADS1220, 1);
@@ -45,6 +54,20 @@ void spi_bus_init(void) {
         .queue_size = 1,
     };
     ESP_ERROR_CHECK(spi_bus_add_device(SPI_HOST_ID, &settings, &device));
+
+    // One step below default drive on the lines that run down the J10 cable:
+    // cleaner edges at its far end (board README, SPI simulation)
+    gpio_set_drive_capability(SPI_PIN_SCLK, GPIO_DRIVE_CAP_1);
+    gpio_set_drive_capability(SPI_PIN_MOSI, GPIO_DRIVE_CAP_1);
+    gpio_set_drive_capability(SPI_PIN_CS_ADS1220, GPIO_DRIVE_CAP_1);
+}
+
+void spi_bus_lock(void) {
+    xSemaphoreTake(bus_mutex, portMAX_DELAY);
+}
+
+void spi_bus_unlock(void) {
+    xSemaphoreGive(bus_mutex);
 }
 
 void spi_bus_select(int cs_pin) {

@@ -19,3 +19,4 @@ void s9705_clear(void);
 // Rising edges since the last clear. A 32-bit running total that wraps after
 // 2^32 edges (71 min even at 1 MHz), so counts are subtracted modulo 2^32.
 uint32_t s9705_count(void);
+

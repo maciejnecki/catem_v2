@@ -28,6 +28,13 @@ var sensorVendorIDs = []string{"2E8A", "303A"}
 // gap. An "rtd" event (ESP32-C6 mainboard only) has the temperature in Temp,
 // the sample it precedes in Sample and the MAX31865 fault status (hex, "00"
 // none) in Text.
+//
+// From the combined heater + optical firmware (CATEM_Heater_Optical,
+// version "...+heater") also: "console", every line that is not part of the
+// sample stream, in Text, for the Heater tab; "hs", the heater status in
+// Heater; "cfg", the heater settings in Config; "cycle", Text "start" or
+// "end" with the end's Reason ("complete", "abort", "stop", "fault",
+// "refused") and Detail (why it was refused).
 type PicoEvent struct {
 	Kind     string
 	Port     string
@@ -42,6 +49,12 @@ type PicoEvent struct {
 	Timeouts uint64
 	Dropped  uint64
 	Text     string
+	Reason   string
+	Detail   string
+	Heater   HeaterStatus
+	Config   BoardConfig
+	Outputs  BoardOutputs
+	Profiles []BoardProfile
 }
 
 // Pico runs the serial link in the background: it finds the Pico, keeps
@@ -82,11 +95,14 @@ func NewPico(notify func()) *Pico {
 }
 
 // Send queues a command line for the Pico ("cont", "stop", "state", "check",
-// "temp").
-func (pico *Pico) Send(command string) {
+// "temp" and the heater's commands); false if the queue was full and the
+// command was dropped.
+func (pico *Pico) Send(command string) bool {
 	select {
 	case pico.commands <- command:
+		return true
 	default:
+		return false
 	}
 }
 
@@ -290,6 +306,9 @@ func (pico *Pico) serve(port io.ReadWriter, wanted func() bool) error {
 			}
 			line := strings.TrimSpace(string(pending[:end]))
 			pending = pending[end+1:]
+			if line != "" && !isStreamLine(line) {
+				pico.push(PicoEvent{Kind: "console", Text: line})
+			}
 			if event, ok := parseLine(line); ok {
 				pico.push(event)
 			}
@@ -351,8 +370,29 @@ func parseLine(line string) (PicoEvent, bool) {
 		return parseState(line), true
 	case "@err":
 		return PicoEvent{Kind: "error", Text: line}, true
+	case "@hs":
+		return parseHeaterStatus(fields)
+	case "@cfg":
+		return parseBoardConfig(fields)
+	case "@cycle":
+		return parseCycle(fields)
+	case "@out":
+		return parseOutputs(fields)
+	case "@profiles":
+		return parseProfiles(fields)
 	}
 	return PicoEvent{}, false
+}
+
+// isStreamLine reports whether a line belongs to the sample stream (20 per
+// second); every other line is shown in the Heater tab's console.
+func isStreamLine(line string) bool {
+	for _, prefix := range []string{"@v,", "@f,", "@s,", "@rtd,"} {
+		if strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseState reads the Pico's mode (idle or cont) and firmware version from
