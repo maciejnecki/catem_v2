@@ -101,7 +101,7 @@ func TestBoardFormValidation(test *testing.T) {
 
 // Apply runs only while the heater is idle; a new block mass asks first.
 func TestApplyBoardSettings(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	receive(test, application, "@cfg,37.00,4293.00,96.75,92.50,1800,0.716,3,block #3")
 	form := &application.widgets.board
 

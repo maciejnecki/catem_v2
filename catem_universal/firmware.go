@@ -89,7 +89,8 @@ func isEspressifPort(name string) bool {
 	return false
 }
 
-// firmwareBoardConnected is called on each @state: for an ESP board on USB
+// firmwareBoardConnected is called on each connection, after the
+// handshake's @state has set the board's version: for an ESP board on USB
 // it clears a failed flash's retry (the board answers again) and looks up
 // the latest firmware release unless it is known already.
 func (application *App) firmwareBoardConnected() {
