@@ -6,7 +6,7 @@ The GUI and the ESP firmware are released separately, each by a GitHub Actions w
 |---|---|---|
 | Workflow | `.github/workflows/gui-release.yml` | `.github/workflows/firmware-release.yml` |
 | Runs when the merged PR changed | `catem_universal/**` | `esp_firmware/**` |
-| Branch name | `X.Y.Z` (e.g. `3.2.0`) | `fw-X.Y.Z` (e.g. `fw-3.0.1`) |
+| Branch name | `X.Y.Z` (e.g. `3.2.0`) | `fw-X.Y.Z` (e.g. `fw-3.2.2`) |
 | Tag | `vX.Y.Z` | `fw-vX.Y.Z` |
 | Where the version lives | the branch name; injected at build with `-X main.appVersion` | `FIRMWARE_VERSION` in `esp_firmware/main/optical.h`, set by hand, must match the branch |
 | Assets | `catem_universal_windows_amd64.exe`, `catem_universal_darwin_arm64`, `checksums.txt` | `catem_esp_firmware.bin`, `checksums.txt` |
@@ -47,20 +47,20 @@ gh release create v3.2.1 catem_universal_windows_amd64.exe catem_universal_darwi
 1. Branch from an up-to-date `main`, named `fw-` plus the new firmware version:
    ```
    git switch main && git pull
-   git switch -c fw-3.0.1
+   git switch -c fw-3.2.2
    ```
 2. Change `esp_firmware/` only (no `catem_universal/` changes in this branch).
-3. Bump the version in `esp_firmware/main/optical.h` to match the branch. Keep the `+heater` suffix: the GUI shows the heater controls only for firmware whose version contains it.
+3. Bump the version in `esp_firmware/main/optical.h` to match the branch, as a plain X.Y.Z (no suffix). The GUI shows the heater controls for every firmware from 3.2.1 on; earlier ESP firmware (`3.0.0+heater`, `3.2.0+heater`) is obsolete and only gets the firmware update offered.
    ```
-   #define FIRMWARE_VERSION "3.0.1+heater"
+   #define FIRMWARE_VERSION "3.2.2"
    ```
 4. Build locally inside `esp_firmware` (zero warnings) and test on a spare board:
    ```
    idf.py build
    ```
 5. Commit, push, open a PR into `main` and merge it.
-6. Watch the run: `gh run watch`. On success the release `fw-v3.0.1` holds `catem_esp_firmware.bin` and `checksums.txt`. It is not marked Latest, so the repository's Latest stays the GUI.
-7. A GUI (v3.2.0 or later) connected to an older board over USB shows "Update firmware to 3.0.1"; it works while nothing runs.
+6. Watch the run: `gh run watch`. On success the release `fw-v3.2.2` holds `catem_esp_firmware.bin` and `checksums.txt`. It is not marked Latest, so the repository's Latest stays the GUI.
+7. A GUI (v3.2.1 or later) connected to an older board over USB shows "Update firmware to 3.2.2"; it works while nothing runs.
 
 The run fails with no release if the branch name is not `fw-X.Y.Z`, the tag exists, `FIRMWARE_VERSION` does not match the branch, or the build fails.
 
@@ -72,7 +72,7 @@ If the workflow cannot run, by hand inside `esp_firmware` after `idf.py build`:
 ```
 cp build/catem_esp.bin catem_esp_firmware.bin
 shasum -a 256 catem_esp_firmware.bin > checksums.txt
-gh release create fw-v3.0.1 catem_esp_firmware.bin checksums.txt --latest=false
+gh release create fw-v3.2.2 catem_esp_firmware.bin checksums.txt --latest=false
 ```
 The asset name must stay exactly `catem_esp_firmware.bin`.
 
@@ -80,7 +80,7 @@ The asset name must stay exactly `catem_esp_firmware.bin`.
 
 There is no single combined release: one branch that changes both `catem_universal/` and `esp_firmware/` starts both workflows, and its name fits only one of them, so the other run fails. Release the two as two pull requests, firmware first:
 
-1. **Firmware:** follow section 2 (`fw-3.0.1`, bump `FIRMWARE_VERSION`), merge, and wait for the `fw-v3.0.1` release.
+1. **Firmware:** follow section 2 (`fw-3.2.2`, bump `FIRMWARE_VERSION`), merge, and wait for the `fw-v3.2.2` release.
 2. **GUI:** follow section 1 (`3.3.0`), branched from `main` *after* the firmware merge, merge, and wait for the `v3.3.0` release.
 
-Firmware first, so the new GUI finds the matching firmware release as soon as it starts and offers it to older boards. If the new GUI needs a command that only the new firmware has, it must handle older firmware until the board is updated: the firmware update is offered, never forced.
+Firmware first, so the new GUI finds the matching firmware release as soon as it starts and offers it to older boards. If the new GUI needs a command that only the new firmware has, it must handle older firmware until the board is updated: the firmware update is offered, never forced. The exception is a firmware change in how the GUI recognises the board (firmware 3.2.1 dropped the `+heater` suffix): then the GUI goes first, so it knows the new firmware before any board runs it.

@@ -5,14 +5,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Masterminds/semver/v3"
 )
 
-// The combined heater + optical firmware (CATEM_Heater_Optical) reports a
-// version ending in "+heater". With it the board also runs the block heater:
-// "stop" is the heater's stop (the stream stops with "ostop"), "hs" and
-// "cfg" report the heater, and "cycle" runs a whole test: the heater's
-// start, hold and stop with the optical stream recorded over the same span.
-const heaterVersionTag = "+heater"
+// The combined heater + optical firmware (esp_firmware) is every version from
+// heaterMinimumVersion on; earlier ESP builds are obsolete (the firmware update
+// is offered for them) and the Pico firmware is 2.x. With it the board also
+// runs the block heater: "stop" is the heater's stop (the stream stops with
+// "ostop"), "hs" and "cfg" report the heater, and "cycle" runs a whole test:
+// the heater's start, hold and stop with the optical stream recorded over the
+// same span.
+var heaterMinimumVersion = semver.MustParse("3.2.1")
 
 // HeaterStatus is the heater's @hs line.
 type HeaterStatus struct {
@@ -144,9 +148,10 @@ type commandSender interface {
 const pendingCycleTimeout = 10 * time.Second
 
 // heaterFirmware reports whether the connected board runs the combined
-// heater + optical firmware.
+// heater + optical firmware (version heaterMinimumVersion or later).
 func (application *App) heaterFirmware() bool {
-	return strings.Contains(application.picoVersion, heaterVersionTag)
+	version, err := semver.NewVersion(application.picoVersion)
+	return err == nil && !version.LessThan(heaterMinimumVersion)
 }
 
 // opticalStop is the command that stops the optical stream: "ostop" on the

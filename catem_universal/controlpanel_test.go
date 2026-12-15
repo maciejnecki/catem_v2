@@ -21,7 +21,7 @@ func outputIndex(test *testing.T, command string) int {
 // The output buttons send an explicit on or off from the state in @out;
 // before the first @out they send the plain toggle.
 func TestToggleOutput(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	pump, red, blue := outputIndex(test, "pump"), outputIndex(test, "red"), outputIndex(test, "blue")
 
 	application.toggleOutput(pump)
@@ -51,7 +51,7 @@ func TestToggleOutput(test *testing.T) {
 
 // Stop heater only while it heats or watches, Clear fault only in FAULT.
 func TestControlCommands(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	press := func(command string) {
 		test.Helper()
 		for index, control := range controlCommands {
@@ -80,7 +80,7 @@ func TestControlCommands(test *testing.T) {
 // A profile button asks first, then sends "profile <id>"; not while the
 // heater runs, and nothing for the active profile.
 func TestSelectProfile(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	receive(test, application, "@profiles,1,block #1,2,block #2,3,block #3")
 	receive(test, application, "@cfg,37.00,4293.00,96.75,92.50,1800,0.716,3,block #3")
 	if len(application.profiles) != 3 {
@@ -124,7 +124,7 @@ func TestNoManualHeater(test *testing.T) {
 
 // Cal 0.0 asks first, then sends "cal 0.0" and saves; never during a run.
 func TestCalibrateZero(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	receive(test, application, "@hs,HOLD,37.000,37.00,1,1,0,0,fast,10,1800,0,")
 	application.calibrateZero()
 	if application.widgets.confirmOpen || len(link.sent) != 0 {
@@ -144,7 +144,7 @@ func TestCalibrateZero(test *testing.T) {
 // Calibrate asks first, then resets the model, saves and starts the learning
 // run; never while the heater runs or fits.
 func TestRecalibrate(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	receive(test, application, "@hs,HOLD,37.000,37.00,1,1,0,0,fast,10,1800,0,")
 	application.recalibrate()
 	if application.widgets.confirmOpen || len(link.sent) != 0 {

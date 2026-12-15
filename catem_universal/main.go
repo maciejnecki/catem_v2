@@ -306,6 +306,7 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 			application.simulating = false
 			application.pico.SetSimulation(false)
 		}
+		application.firmwareBoardConnected()
 	case "disconnected":
 		application.connected = false
 		application.heaterKnown, application.outputsKnown = false, false
@@ -318,7 +319,6 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 		}
 	case "state":
 		application.picoState, application.picoVersion = event.State, event.Version
-		application.firmwareBoardConnected()
 		switch {
 		case session.Active && event.State == "idle" && application.cycleActive:
 			application.endCycleSession("the board finished it while disconnected")

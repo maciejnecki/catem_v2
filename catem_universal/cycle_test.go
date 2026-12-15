@@ -77,7 +77,7 @@ const (
 // A cycle records from @cycle,start to @cycle,end,complete; the app sends
 // nothing to stop the stream, the board has stopped it.
 func TestCycleComplete(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	receive(test, application, idleCalibrated)
 	expectSlot(test, application, slotStartCycle, true)
 
@@ -125,7 +125,7 @@ func TestCycleComplete(test *testing.T) {
 
 // Abort cycle asks the board; the files close when it confirms.
 func TestCycleAbort(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	receive(test, application, idleCalibrated)
 	application.requestCycle("run2")
 	receive(test, application, "@cycle,start")
@@ -145,7 +145,7 @@ func TestCycleAbort(test *testing.T) {
 
 // A heater FAULT ends the cycle and its recording.
 func TestCycleFault(test *testing.T) {
-	application, _ := cycleBench(test, "3.0.0+heater")
+	application, _ := cycleBench(test, "3.2.1")
 	receive(test, application, idleCalibrated)
 	application.requestCycle("run3")
 	receive(test, application, "@cycle,start")
@@ -159,7 +159,7 @@ func TestCycleFault(test *testing.T) {
 func TestCycleRefused(test *testing.T) {
 	for _, reply := range []string{"@cycle,end,refused,uncalibrated", "@cycle,end,refused,start",
 		"@err,busy,cont", "@err,busy,cycle"} {
-		application, _ := cycleBench(test, "3.0.0+heater")
+		application, _ := cycleBench(test, "3.2.1")
 		receive(test, application, idleCalibrated)
 		application.requestCycle("refused")
 		receive(test, application, reply)
@@ -177,7 +177,7 @@ func TestCycleRefused(test *testing.T) {
 
 // A "cycle" the board never answers is given up.
 func TestCycleNoAnswer(test *testing.T) {
-	application, _ := cycleBench(test, "3.0.0+heater")
+	application, _ := cycleBench(test, "3.2.1")
 	receive(test, application, idleCalibrated)
 	application.requestCycle("silent")
 	application.checkPendingCycle(time.Now())
@@ -193,7 +193,7 @@ func TestCycleNoAnswer(test *testing.T) {
 // Uncalibrated, the slot calibrates: the heater's plain start, no files;
 // once the board reports calibrated it starts cycles.
 func TestCalibrateSlot(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	receive(test, application, idleUncalibrated)
 	expectSlot(test, application, slotCalibrate, true)
 
@@ -223,7 +223,7 @@ func TestCycleSlotOtherStates(test *testing.T) {
 	application, _ := cycleBench(test, "2.0.0")
 	expectSlot(test, application, slotHidden, false)
 
-	application, _ = cycleBench(test, "3.0.0+heater")
+	application, _ = cycleBench(test, "3.2.1")
 	expectSlot(test, application, slotStartCycle, false)
 	receive(test, application, "@hs,HOLD,37.000,37.00,1,1,0,1,fast,60,1800,0,")
 	expectSlot(test, application, slotAbortCycle, true)
@@ -235,7 +235,7 @@ func TestCycleSlotOtherStates(test *testing.T) {
 // The optical stream stops with "ostop" on the combined firmware (where
 // "stop" is the heater's) and with "stop" on older boards.
 func TestOpticalStopCommand(test *testing.T) {
-	for version, want := range map[string]string{"3.0.0+heater": "ostop", "2.0.0": "stop", "": "stop"} {
+	for version, want := range map[string]string{"3.2.1": "ostop", "3.3.0": "ostop", "3.2.0+heater": "stop", "2.2.0": "stop", "": "stop"} {
 		application, link := cycleBench(test, version)
 		if !application.startSession("plain", false) {
 			test.Fatalf("%q: did not start", version)
@@ -251,7 +251,7 @@ func TestOpticalStopCommand(test *testing.T) {
 // stopped with the right command, and the heater is asked for its status.
 func TestConnectToStreamingBoard(test *testing.T) {
 	application, link := cycleBench(test, "")
-	receive(test, application, "@state,cont,3.0.0+heater")
+	receive(test, application, "@state,cont,3.2.1")
 	if !slices.Equal(link.sent, []string{"ostop", "hs", "cfg", "outs", "profs"}) {
 		test.Errorf("sent %q", link.sent)
 	}
@@ -266,13 +266,13 @@ func TestConnectToStreamingBoard(test *testing.T) {
 // A cycle that ended while the board was disconnected closes the files on
 // reconnecting instead of restarting the stream.
 func TestCycleEndedWhileDisconnected(test *testing.T) {
-	application, link := cycleBench(test, "3.0.0+heater")
+	application, link := cycleBench(test, "3.2.1")
 	receive(test, application, idleCalibrated)
 	application.requestCycle("lost")
 	receive(test, application, "@cycle,start")
 	application.handlePicoEvent(PicoEvent{Kind: "disconnected", Text: "unplugged"})
 	link.sent = nil
-	receive(test, application, "@state,idle,3.0.0+heater")
+	receive(test, application, "@state,idle,3.2.1")
 	if application.session.Active || application.cycleActive {
 		test.Fatal("still recording")
 	}
@@ -283,7 +283,7 @@ func TestCycleEndedWhileDisconnected(test *testing.T) {
 
 // Every console line also goes to the day's log file.
 func TestConsoleLinesLogged(test *testing.T) {
-	application, _ := cycleBench(test, "3.0.0+heater")
+	application, _ := cycleBench(test, "3.2.1")
 	application.send("status")
 	receive(test, application, "@cycle,end,complete")
 	application.handlePicoEvent(PicoEvent{Kind: "console", Text: "[CMD] stopped"})
