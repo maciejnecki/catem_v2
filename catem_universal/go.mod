@@ -10,6 +10,7 @@ require (
 	go.bug.st/serial v1.8.0
 	golang.org/x/exp/shiny v0.0.0-20250408133849-7e4ce0ab07d0
 	tinygo.org/x/bluetooth v0.17.0
+	tinygo.org/x/espflasher v0.10.0
 )
 
 require (

@@ -182,5 +182,7 @@ gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8
 gopkg.in/yaml.v3 v3.0.0-20200313102051-9f266ea9e77c/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
 tinygo.org/x/bluetooth v0.17.0 h1:jB93QDKgjw7jLarR/3hrzm1aIgpyzqTQye7QuLJ4BSY=
 tinygo.org/x/bluetooth v0.17.0/go.mod h1:sKTLhHAyD9jKiE1EHLw0KJOdHaHkKIcLK0sqSNX+JQ0=
+tinygo.org/x/espflasher v0.10.0 h1:CwWyP6Gg5dWg1aGvryYvdcUf+jBZ+BmVLzrezlrBXqM=
+tinygo.org/x/espflasher v0.10.0/go.mod h1:YLkCtOCz6gdrbueTi6uZbGPSYduTYt62JdNGmiGxgc0=
 tinygo.org/x/espradio v0.5.0 h1:K+Kq4LUW2lG5ck9o4tbCwhlKA1Dog4ODZjV/HhmBOVo=
 tinygo.org/x/espradio v0.5.0/go.mod h1:2SwdQCIZTp+TshZXtf89YHNbM7mMVtAGmg/v056XSx0=
