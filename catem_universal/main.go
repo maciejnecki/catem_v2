@@ -90,6 +90,9 @@ type App struct {
 
 	// A newer release found at startup and its download (update.go)
 	updater appUpdater
+
+	// The latest firmware release for the ESP board and its flash (firmware.go)
+	firmware firmwareUpdater
 }
 
 // openedTrace is the outcome of the Open trace file dialog: the session read
@@ -141,6 +144,7 @@ func newApp(window *app.Window, directory string) *App {
 		explorer:     explorer.NewExplorer(window),
 		openedTraces: make(chan openedTrace, 1),
 		updater:      newAppUpdater(),
+		firmware:     newFirmwareUpdater(),
 	}
 	application.pico = NewPico(window.Invalidate)
 	application.link = application.pico
@@ -182,6 +186,7 @@ func (application *App) update() {
 	}
 	application.receiveTrace()
 	application.receiveUpdate()
+	application.receiveFirmware()
 	now := time.Now()
 	application.checkPendingCycle(now)
 	application.consoleLog.FlushIfDue(now)
@@ -313,6 +318,7 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 		}
 	case "state":
 		application.picoState, application.picoVersion = event.State, event.Version
+		application.firmwareBoardConnected()
 		switch {
 		case session.Active && event.State == "idle" && application.cycleActive:
 			application.endCycleSession("the board finished it while disconnected")

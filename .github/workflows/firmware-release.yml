@@ -1,0 +1,80 @@
+# Firmware release: when a pull request that changed esp_firmware/ is merged
+# into main, the merged branch name is the firmware version (branch fw-3.0.1
+# -> tag fw-v3.0.1). The run checks that the version matches FIRMWARE_VERSION
+# in esp_firmware/main/optical.h, builds the firmware with ESP-IDF, writes
+# checksums.txt and publishes the release the GUI's firmware updater reads.
+# A branch name that is not fw-X.Y.Z, a tag that already exists, a version
+# that does not match, or a failing build fails the run without a release.
+name: Firmware release
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+    paths:
+      - "esp_firmware/**"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+      COMMIT: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      # The merged code on main
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      # The version from the branch name; it must be fw-X.Y.Z, not released
+      # yet, and the same X.Y.Z as FIRMWARE_VERSION in the firmware
+      - name: Read the version
+        run: |
+          if [[ ! "$BRANCH" =~ ^fw-v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Branch '$BRANCH' is not a firmware version (fw-X.Y.Z); no release made."
+            exit 1
+          fi
+          version="${BRANCH#fw-}"
+          version="${version#v}"
+          if git ls-remote --exit-code --tags origin "refs/tags/fw-v$version" > /dev/null; then
+            echo "::error::Tag fw-v$version already exists; no release made."
+            exit 1
+          fi
+          firmware=$(sed -n 's/^#define FIRMWARE_VERSION "\([0-9]*\.[0-9]*\.[0-9]*\).*"/\1/p' esp_firmware/main/optical.h)
+          if [[ "$firmware" != "$version" ]]; then
+            echo "::error::FIRMWARE_VERSION in optical.h is '$firmware', the branch says '$version'; no release made."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # The same build as idf.py build locally (warnings are errors)
+      - name: Build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5
+          target: esp32c6
+          path: esp_firmware
+
+      # The app image, named as the GUI's firmware updater looks for it, and
+      # its SHA-256
+      - name: Package
+        run: |
+          mkdir release
+          cp esp_firmware/build/catem_esp.bin release/catem_esp_firmware.bin
+          cd release
+          sha256sum catem_esp_firmware.bin > checksums.txt
+          cat checksums.txt
+
+      # The tag on the merge commit and the release; it is not marked latest
+      # so the repository's latest release stays the GUI
+      - name: Release
+        working-directory: release
+        run: |
+          gh release create "fw-v$VERSION" catem_esp_firmware.bin checksums.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --title "Firmware $VERSION" \
+            --generate-notes --latest=false

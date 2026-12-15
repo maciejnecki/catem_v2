@@ -37,4 +37,18 @@
   gh release create vX.Y.Z catem_universal_windows_amd64.exe catem_universal_darwin_arm64 checksums.txt
 - The asset names must stay exactly these: the updater finds them by name.
 
+## Firmware release (the GUI offers these to a connected ESP board over USB)
+- Automatic: .github/workflows/firmware-release.yml. Merging a PR that changed esp_firmware/ into main releases it;
+  the branch name is fw-X.Y.Z (tag fw-vX.Y.Z) and X.Y.Z must equal FIRMWARE_VERSION in esp_firmware/main/optical.h.
+  Bump FIRMWARE_VERSION in the same PR. A wrong name, an existing tag, a version mismatch or a failing build: no release.
+- Keep firmware and GUI changes in separate PRs: a branch touching both trees fails one of the two release runs.
+- The GUI writes only the app image (0x10000); bootloader, partition table and NVS (calibration) are kept.
+  A partition table change therefore cannot ship this way: such boards need idf.py flash (and erase-flash).
+- By hand (if the action cannot run), in esp_firmware after idf.py build:
+  cp build/catem_esp.bin catem_esp_firmware.bin
+  shasum -a 256 catem_esp_firmware.bin > checksums.txt
+  gh release create fw-vX.Y.Z catem_esp_firmware.bin checksums.txt --latest=false
+- The asset name must stay catem_esp_firmware.bin and must not contain windows/darwin/amd64/arm64:
+  the GUI self-updater skips fw releases only because they carry no GUI binary.
+
 ## Rules

@@ -72,6 +72,23 @@ type Pico struct {
 	notify     func()
 	simulation atomic.Bool
 	bluetooth  atomic.Bool
+	paused     atomic.Bool
+	usbOpen    atomic.Bool
+}
+
+// Pause stops the USB link and keeps it from reconnecting (on) so another
+// user, the firmware flasher, can open the port; off resumes it. Pausing
+// waits up to wait for the port to be closed and reports whether it was.
+func (pico *Pico) Pause(on bool, wait time.Duration) bool {
+	pico.paused.Store(on)
+	deadline := time.Now().Add(wait)
+	for on && pico.usbOpen.Load() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return true
 }
 
 // SetSimulation turns the simulated Pico on or off; it takes over (or hands
@@ -124,10 +141,13 @@ func (pico *Pico) push(event PicoEvent) {
 }
 
 // run is the connect / read / reconnect loop over USB, or over Bluetooth
-// while Bluetooth is on, or the simulated Pico while simulation is on.
+// while Bluetooth is on, or the simulated Pico while simulation is on. While
+// paused it does nothing.
 func (pico *Pico) run() {
 	for {
 		switch {
+		case pico.paused.Load():
+			time.Sleep(100 * time.Millisecond)
 		case pico.simulation.Load():
 			pico.simulate()
 		case pico.bluetooth.Load():
@@ -139,14 +159,25 @@ func (pico *Pico) run() {
 }
 
 // runUSB connects to the first sensor on USB and serves it until the port
-// fails; with none found it waits a second.
+// fails or the link is paused; with none found it waits a second. usbOpen
+// tells Pause when the port is free; it is set before paused is checked, so
+// a Pause in between is never missed.
 func (pico *Pico) runUSB() {
+	pico.usbOpen.Store(true)
+	if pico.paused.Load() {
+		pico.usbOpen.Store(false)
+		return
+	}
 	port, name := pico.connect()
 	if port == nil {
+		pico.usbOpen.Store(false)
 		time.Sleep(time.Second)
 		return
 	}
-	pico.serveConnected(port, name, func() bool { return !pico.bluetooth.Load() && !pico.simulation.Load() })
+	pico.serveConnected(port, name, func() bool {
+		return !pico.bluetooth.Load() && !pico.simulation.Load() && !pico.paused.Load()
+	})
+	pico.usbOpen.Store(false)
 }
 
 // runBluetooth connects to the first CATEM board found over Bluetooth and

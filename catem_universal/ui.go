@@ -98,7 +98,7 @@ type controls struct {
 	dialogCycle                                 bool
 	dialogScrim                                 int
 	simulate, simulateInsert, bluetooth         widget.Clickable
-	update                                      widget.Clickable
+	update, firmwareUpdate                      widget.Clickable
 	flagText                                    widget.Editor
 	flagButton                                  widget.Clickable
 	heaterControls
@@ -454,6 +454,9 @@ func (application *App) layoutHeader(gtx C) D {
 	if application.widgets.update.Clicked(gtx) {
 		application.startUpdate()
 	}
+	if application.widgets.firmwareUpdate.Clicked(gtx) {
+		application.startFirmwareUpdate()
+	}
 	return application.card(gtx, "", func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx C) D {
@@ -485,6 +488,11 @@ func (application *App) layoutHeader(gtx C) D {
 						"Version "+release.Version()+" is available; it can be installed while nothing runs.",
 						colourGood)))
 				}
+				if application.firmwareOffered() && !application.firmware.running {
+					lines = append(lines, layout.Rigid(application.text(
+						"Board firmware "+application.firmware.version+
+							" is available; it can be installed while nothing runs.", colourGood)))
+				}
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, lines...)
 			}),
 			layout.Rigid(application.layoutOpenTraceButton),
@@ -493,6 +501,7 @@ func (application *App) layoutHeader(gtx C) D {
 			layout.Rigid(application.layoutSimulationButtons),
 			layout.Rigid(application.layoutLiveViewButton),
 			layout.Rigid(application.layoutUpdateButton),
+			layout.Rigid(application.layoutFirmwareButton),
 		)
 	})
 }
@@ -508,6 +517,21 @@ func (application *App) layoutUpdateButton(gtx C) D {
 		gtx = gtx.Disabled()
 	}
 	button := material.Button(application.theme, &application.widgets.update, "Update to "+release.Version())
+	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
+}
+
+// layoutFirmwareButton: "Update firmware to X" while the board's firmware is
+// older than the latest firmware release (or a failed flash can be tried
+// again); disabled while something runs or the firmware is being written.
+func (application *App) layoutFirmwareButton(gtx C) D {
+	if !application.firmwareOffered() {
+		return D{}
+	}
+	if !application.canUpdateFirmware() {
+		gtx = gtx.Disabled()
+	}
+	label := "Update firmware to " + application.firmware.version
+	button := material.Button(application.theme, &application.widgets.firmwareUpdate, label)
 	return layout.Inset{Right: unit.Dp(12)}.Layout(gtx, button.Layout)
 }
 
