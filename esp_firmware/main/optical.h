@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define FIRMWARE_VERSION "3.0.0+heater"
+#define FIRMWARE_VERSION "3.2.0+heater"
 
 // Sets up the S9705 counter, powers the ADC down and starts the task.
 // The SPI bus must be started first.
