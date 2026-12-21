@@ -72,6 +72,7 @@ type App struct {
 
 	stopRequested    time.Time
 	lastPeriodicTemp time.Time
+	ledCycle         ledCycle
 
 	// The heater (combined firmware only): its last @hs and @cfg, the cycle
 	// whose files are open, a "cycle" sent and not yet answered (its test
@@ -201,6 +202,7 @@ func (application *App) update() {
 	application.stepAuto()
 	application.stepPeriodicTemp()
 	application.stepStop()
+	application.stepLEDCycle(now)
 }
 
 // stepPeriodicTemp asks for an ADC temperature reading every
@@ -346,6 +348,7 @@ func (application *App) handlePicoEvent(event PicoEvent) {
 	case "sample":
 		if session.Active {
 			application.picoState = "cont"
+			session.LED = application.ledState()
 			session.AddSample(event.Sample, event.Code, event.Flag)
 		}
 	case "status":

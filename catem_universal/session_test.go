@@ -223,10 +223,10 @@ func TestSessionFlags(test *testing.T) {
 		test.Fatal(err)
 	}
 	text := string(content)
-	for _, want := range []string{"\nn,t_s,code,fA,adc_flag,rtd_C,adc_temp_C,s9705_count,flag\n",
-		"\n# temp_C,21.00\n0,0.00,1000,35.7389,-,,21.00,,\n", "\n1,0.05,1000,35.7389,-,23.46,,,\n",
-		"\n2,0.10,1000,35.7389,-,,22.50,,\"50Hz \"\"burst\"\"; second\"\n", "\n3,0.15,1000,35.7389,T,,,,\n",
-		"\n# rtd_fault,84\n4,0.20,1000,35.7389,-,,,,\"\"\n", "\n5,0.25,1000,35.7389,-,,23.00,,\n"} {
+	for _, want := range []string{"\nn,t_s,code,fA,adc_flag,rtd_C,adc_temp_C,s9705_count,flag,led\n",
+		"\n# temp_C,21.00\n0,0.00,1000,35.7389,-,,21.00,,,\n", "\n1,0.05,1000,35.7389,-,23.46,,,,\n",
+		"\n2,0.10,1000,35.7389,-,,22.50,,\"50Hz \"\"burst\"\"; second\",\n", "\n3,0.15,1000,35.7389,T,,,,,\n",
+		"\n# rtd_fault,84\n4,0.20,1000,35.7389,-,,,,\"\",\n", "\n5,0.25,1000,35.7389,-,,23.00,,,\n"} {
 		if !strings.Contains(text, want) {
 			test.Fatalf("raw file lacks %q:\n%s", want, text)
 		}

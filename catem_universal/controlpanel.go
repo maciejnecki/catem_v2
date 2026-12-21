@@ -72,20 +72,27 @@ var boardOutputList = []boardOutput{
 	{command: "pump", label: "Pump", on: func(outputs BoardOutputs) bool { return outputs.Pump },
 		colour: color.NRGBA{R: 30, G: 130, B: 90, A: 255}},
 	{command: "red", label: "Red LED", on: func(outputs BoardOutputs) bool { return outputs.Red > 0 },
-		colour: color.NRGBA{R: 200, G: 40, B: 40, A: 255}},
+		colour: colourLEDRed},
 	{command: "blue", label: "Blue LED", on: func(outputs BoardOutputs) bool { return outputs.Blue > 0 },
-		colour: color.NRGBA{R: 40, G: 90, B: 210, A: 255}},
+		colour: colourLEDBlue},
 }
 
 // toggleOutput switches one output: "pump on" / "pump off" from the state the
 // board last reported, the plain toggle while that is not known yet. The
-// board answers with @out, which updates the button.
+// board answers with @out, which updates the button. While the LED cycle
+// runs, Red or Blue stops it (both LEDs off) and switches nothing else.
 func (application *App) toggleOutput(index int) {
 	if !application.connected {
 		return
 	}
 	output := boardOutputList[index]
 	command := output.command
+
+	// Red or blue pressed while the LED cycle runs only stops the cycle
+	if application.ledCycle.active && (command == "red" || command == "blue") {
+		application.stopLEDCycle()
+		return
+	}
 	if application.outputsKnown {
 		if output.on(application.outputs) {
 			command += " off"
@@ -94,6 +101,20 @@ func (application *App) toggleOutput(index int) {
 		}
 	}
 	application.send(command)
+}
+
+// ledState is the raw file's led cell: the LED the board last reported on
+// ("blue", "red" or "off"), empty while no @out has come since connecting.
+func (application *App) ledState() string {
+	switch {
+	case !application.outputsKnown:
+		return ""
+	case application.outputs.Blue > 0:
+		return "blue"
+	case application.outputs.Red > 0:
+		return "red"
+	}
+	return "off"
 }
 
 // controlCommand is a plain button of the control panel.
@@ -209,6 +230,9 @@ type controlWidgets struct {
 	calZero  widget.Clickable
 	recal    widget.Clickable
 	profiles []widget.Clickable
+	ledCycle widget.Clickable
+	ledBlue  stepper
+	ledRed   stepper
 }
 
 // layoutOutputButtons: the pump and the red and blue LEDs as on/off
