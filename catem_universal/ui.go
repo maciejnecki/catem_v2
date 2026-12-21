@@ -67,7 +67,7 @@ type controls struct {
 	alignment, rejectionMode                    widget.Enum
 	showRaw, showRejected, showProcessed        widget.Bool
 	showBaseline, showTimed, showMinMax         widget.Bool
-	showDetector, showS9705                     widget.Bool
+	showDetector, showS9705, showLEDs           widget.Bool
 	showDetectorDerived, showS9705Derived       widget.Bool
 	derivedKind, derivedMethod, derivedUnit     widget.Enum
 	derivedWindow                               stepper
@@ -139,6 +139,7 @@ func newControls(settings AppSettings) *controls {
 	widgets.showMinMax.Value = settings.ShowMinMax
 	widgets.showDetector.Value = settings.ShowDetector
 	widgets.showS9705.Value = settings.ShowS9705
+	widgets.showLEDs.Value = settings.ShowLEDs
 	widgets.showDetectorDerived.Value = settings.ShowDetectorDerived
 	widgets.showS9705Derived.Value = settings.ShowS9705Derived
 	widgets.dialogTemp.Value = settings.PeriodicTemp
@@ -704,6 +705,8 @@ func (application *App) graphData() GraphData {
 		ShowS9705Derived:    settings.ShowS9705Derived,
 		DetectorUnit:        settings.Derived.unitText("fA", "fC"),
 		S9705Unit:           settings.Derived.unitText("Hz", "edges"),
+		LEDSpans:            session.LEDSpans,
+		ShowLEDs:            settings.ShowLEDs,
 	}
 }
 
@@ -757,6 +760,7 @@ func (application *App) layoutToolbar(gtx C) D {
 		{&widgets.showTimed, &settings.ShowTimed}, {&widgets.showMinMax, &settings.ShowMinMax},
 		{&widgets.showDetector, &settings.ShowDetector}, {&widgets.showS9705, &settings.ShowS9705},
 		{&widgets.showDetectorDerived, &settings.ShowDetectorDerived}, {&widgets.showS9705Derived, &settings.ShowS9705Derived},
+		{&widgets.showLEDs, &settings.ShowLEDs},
 	} {
 		if toggle.widget.Update(gtx) {
 			*toggle.value = toggle.widget.Value
@@ -879,7 +883,7 @@ func (application *App) downArrow(gtx C) D {
 
 // layoutTracesPanel: the open Traces dropdown, below the button (of size
 // button) with their right edges lined up: the light detector with its traces indented under it (greyed while
-// it is off), then the S9705 with its Processed trace likewise. A press anywhere outside the panel closes it;
+// it is off), then the S9705 with its Processed trace likewise, then the LED on-spans. A press anywhere outside the panel closes it;
 // presses on the panel itself are kept from doing so.
 func (application *App) layoutTracesPanel(gtx C, button image.Point) {
 	widgets := application.widgets
@@ -926,6 +930,7 @@ func (application *App) layoutTracesPanel(gtx C, button image.Point) {
 			check(&widgets.showDetectorDerived, "Processed", true, detector),
 			check(&widgets.showS9705, "S9705", false, true),
 			check(&widgets.showS9705Derived, "Processed", true, widgets.showS9705.Value),
+			check(&widgets.showLEDs, "LED on (red/blue)", false, true),
 		)
 	})
 	content := macro.Stop()
@@ -1607,7 +1612,7 @@ func (application *App) tabUnderline(gtx C, active bool) D {
 // layoutAcquisition: the Acquisition card with Start / Stop acquisition,
 // green to start, amber to stop, disabled with no sensor; during a cycle it
 // aborts the cycle. With the heater firmware, Calibrate system / Start Cycle
-// below it, then the Pump, Red LED and Blue LED buttons.
+// below it, then the Pump, Red LED and Blue LED buttons and the LED cycle.
 func (application *App) layoutAcquisition(gtx C) D {
 	widgets := application.widgets
 	if widgets.startStop.Clicked(gtx) {
@@ -1647,6 +1652,12 @@ func (application *App) layoutAcquisition(gtx C) D {
 					return D{}
 				}
 				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, application.layoutOutputButtons)
+			}),
+			layout.Rigid(func(gtx C) D {
+				if !application.heaterTabsShown() {
+					return D{}
+				}
+				return application.layoutLEDCycle(gtx)
 			}),
 		)
 	})
