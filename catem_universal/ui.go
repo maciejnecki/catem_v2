@@ -102,6 +102,8 @@ type controls struct {
 	flagText                                    widget.Editor
 	flagButton                                  widget.Clickable
 	heaterControls
+	eventControls
+	shapeControls
 }
 
 // s9705DisplaySamples is the status line's S9705 window: 10 s, so 2-10 Hz
@@ -160,6 +162,8 @@ func newControls(settings AppSettings) *controls {
 	widgets.mainList.Axis = layout.Vertical
 	widgets.toolbarList.Alignment = layout.Middle
 	widgets.initHeaterControls()
+	widgets.initEventControls(settings.Events)
+	widgets.initShapeControls(settings.Shapes)
 	return widgets
 }
 
@@ -186,7 +190,8 @@ func (application *App) layoutWindow(gtx C) D {
 // cancels it. Otherwise Enter starts a timed average (or an automatic
 // acquisition in auto mode), or, while a note is being edited, saves the
 // note and leaves the field, or, in the User Flag field, places a flag and
-// leaves the field (the window-wide Enter filter receives the key before
+// leaves the field, or, in a heater setting or the new event type, leaves
+// the field (the window-wide Enter filter receives the key before
 // the editors do). Space places a flag unless a text field has the focus,
 // where it only types a space.
 func (application *App) handleKeys(gtx C) {
@@ -230,7 +235,7 @@ func (application *App) handleKeys(gtx C) {
 			gtx.Execute(key.FocusCmd{})
 			continue
 		}
-		if application.editingHeaterText(gtx) {
+		if application.editingHeaterText(gtx) || gtx.Focused(&application.widgets.trainNewType) {
 			gtx.Execute(key.FocusCmd{})
 			continue
 		}
@@ -244,10 +249,11 @@ func (application *App) handleKeys(gtx C) {
 }
 
 // editingText reports whether a text field in the window (User Flag, a
-// result note or a heater setting) has the focus.
+// result note, a heater setting or the new event type) has the focus.
 func (application *App) editingText(gtx C) bool {
 	_, _, editingNote := application.focusedNote(gtx)
-	return editingNote || gtx.Focused(&application.widgets.flagText) || application.editingHeaterText(gtx)
+	return editingNote || gtx.Focused(&application.widgets.flagText) || application.editingHeaterText(gtx) ||
+		gtx.Focused(&application.widgets.trainNewType)
 }
 
 // focusedNote returns the table row whose note editor has the focus.
@@ -392,7 +398,7 @@ func (application *App) toolbarRadio(group *widget.Enum, key, txt string) layout
 }
 
 // layoutHeader shows the connection and the session files, with Open
-// trace, Bluetooth, Live View, and in the diagnostic view Check ADC and
+// trace, Train events, Bluetooth, Live View, and in the diagnostic view Check ADC and
 // Simulate. Start / Stop acquisition is in the Acquisition tab.
 func (application *App) layoutHeader(gtx C) D {
 	session := &application.session
@@ -497,6 +503,7 @@ func (application *App) layoutHeader(gtx C) D {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, lines...)
 			}),
 			layout.Rigid(application.layoutOpenTraceButton),
+			layout.Rigid(application.layoutTrainButton),
 			layout.Rigid(application.layoutCheckADCButton),
 			layout.Rigid(application.layoutBluetoothButton),
 			layout.Rigid(application.layoutSimulationButtons),
@@ -669,8 +676,7 @@ func (application *App) graphData() GraphData {
 	settings := application.settings
 	result := application.processor.result
 	session := &application.session
-	gate := secondsToSamples(settings.S9705GateSec)
-	s9705Hz := application.s9705Trace.update(session.S9705, gate, session.StartTime)
+	s9705Hz := application.s9705Values()
 	var detectorDerived, s9705Derived []float64
 	if settings.ShowDetector && settings.ShowDetectorDerived {
 		detectorDerived = derivedTrace(result.processed, settings.Derived)
@@ -707,6 +713,7 @@ func (application *App) graphData() GraphData {
 		S9705Unit:           settings.Derived.unitText("Hz", "edges"),
 		LEDSpans:            session.LEDSpans,
 		ShowLEDs:            settings.ShowLEDs,
+		EventSpans:          eventSpans(session.Events, session.ShapeEvents),
 	}
 }
 
@@ -1484,8 +1491,10 @@ func (application *App) updateNote(gtx C, index int, row *resultRow) {
 
 // layoutPanel is the right side: tabs on top switch between Acquisition
 // (Start / Stop, timed average, user flag), Filter Setup (alignment,
-// rejection, filters) and Data Processing (the Processed trace); each tab scrolls
-// on its own.
+// rejection, filters) and Data Processing (the Processed trace and event
+// and shape detection, the detector config); each tab scrolls on its own.
+// In training mode the column shows the Train events, Event detection,
+// Shape detection and Detector config cards instead, without tabs.
 func (application *App) layoutPanel(gtx C) D {
 	widgets := application.widgets
 	if widgets.filterTab.Clicked(gtx) {
@@ -1516,6 +1525,14 @@ func (application *App) layoutPanel(gtx C) D {
 		)
 	}
 	list := &widgets.acquisitionList
+	if application.training {
+		trainingSections := []layout.Widget{application.layoutTraining, application.layoutEventDetection,
+			application.layoutShapeDetection, application.layoutDetectorConfig}
+		return material.List(application.theme, &widgets.trainingList).Layout(gtx, len(trainingSections),
+			func(gtx C, index int) D {
+				return trainingSections[index](gtx)
+			})
+	}
 	sections := []layout.Widget{
 		application.layoutAcquisition,
 		application.layoutTimedControls,
@@ -1531,7 +1548,8 @@ func (application *App) layoutPanel(gtx C) D {
 	}
 	if widgets.panelTab == panelTabProcessing {
 		list = &widgets.processingList
-		sections = []layout.Widget{application.layoutProcessedTrace}
+		sections = []layout.Widget{application.layoutProcessedTrace, application.layoutEventDetection,
+			application.layoutShapeDetection, application.layoutDetectorConfig}
 	}
 	if widgets.panelTab == panelTabBoard {
 		list = &widgets.filterList

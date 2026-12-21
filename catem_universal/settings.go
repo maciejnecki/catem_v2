@@ -42,6 +42,35 @@ type AppSettings struct {
 
 	LEDBlueSeconds float64 `json:"led_blue_s"`
 	LEDRedSeconds  float64 `json:"led_red_s"`
+
+	Events EventSettings `json:"events"`
+	Shapes ShapeSettings `json:"shapes"`
+}
+
+// EventSettings control the sigmoid event detection: on or off, in which
+// signals, the smallest step (in plateau noise sds), how long the new level
+// must be stable, how long the change may take, and how near (in RMS
+// spreads, see eventTypeStats.distance) an event must lie to a trained type
+// to be named after it.
+type EventSettings struct {
+	Enabled              bool    `json:"enabled"`
+	Light                bool    `json:"light"`
+	S9705                bool    `json:"s9705"`
+	MinStep              float64 `json:"min_step_noise"`
+	PlateauSeconds       float64 `json:"plateau_s"`
+	MaxTransitionSeconds float64 `json:"max_transition_s"`
+	MatchTolerance       float64 `json:"match_tolerance"`
+}
+
+// ShapeSettings control the arbitrary shape detection (shapes.go): on or
+// off, in which signals, the smallest correlation of a match, and how far a
+// shape may be stretched or squeezed in time.
+type ShapeSettings struct {
+	Enabled        bool    `json:"enabled"`
+	Light          bool    `json:"light"`
+	S9705          bool    `json:"s9705"`
+	MinCorrelation float64 `json:"min_correlation"`
+	MaxStretch     float64 `json:"max_stretch"`
 }
 
 // defaultSettings: centred filters, rejection as in the terminal apps (10 x
@@ -54,7 +83,10 @@ type AppSettings struct {
 // Processed traces off, as the rate of change by a 10 s trailing slope per
 // minute; periodic ADC
 // temperature readings off, every minute when turned on; the LED cycle with
-// blue and red on for 1 s each.
+// blue and red on for 1 s each; event detection off, for both signals when
+// on, with a 5 noise sd smallest step, a 10 s plateau, changes of up to
+// 120 s and a match tolerance of 3; shape detection off, for both signals
+// when on, from a correlation of 0.9, stretched up to 1.5 times either way.
 func defaultSettings() AppSettings {
 	return AppSettings{
 		Processing: ProcessingSettings{
@@ -82,6 +114,9 @@ func defaultSettings() AppSettings {
 		AutoReads:           3,
 		LEDBlueSeconds:      1,
 		LEDRedSeconds:       1,
+		Events: EventSettings{Light: true, S9705: true, MinStep: 5, PlateauSeconds: 10, MaxTransitionSeconds: 120,
+			MatchTolerance: 3},
+		Shapes: ShapeSettings{Light: true, S9705: true, MinCorrelation: 0.9, MaxStretch: 1.5},
 	}
 }
 
@@ -136,6 +171,12 @@ var (
 	ladderReadCount     = []float64{1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50}
 	ladderTempInterval  = []float64{10, 30, 60, 120, 300, 600, 900, 1800, 3600}
 	ladderLEDSeconds    = []float64{0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30, 60}
+	ladderEventStep     = []float64{2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50}
+	ladderPlateau       = []float64{2, 5, 10, 15, 20, 30, 60, 120}
+	ladderTransition    = []float64{5, 10, 20, 30, 60, 120, 300, 600, 1200}
+	ladderMatchTol      = []float64{1, 1.5, 2, 2.5, 3, 4, 5, 8}
+	ladderCorrelation   = []float64{0.7, 0.75, 0.8, 0.85, 0.9, 0.93, 0.95, 0.97, 0.98, 0.99}
+	ladderStretch       = []float64{1, 1.1, 1.25, 1.5, 2, 3}
 )
 
 // stepLadder returns the ladder value after (direction +1) or before (-1)

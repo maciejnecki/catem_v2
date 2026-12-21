@@ -66,27 +66,33 @@ const (
 // temperature marks, apart from the user's Flags. LED is the LED state the
 // board last reported, written in each sample's led cell (set by the app
 // before each sample); LEDSpans are the runs of samples with red or blue on.
+// Events are the sigmoid events detected (or read from the file),
+// ShapeEvents the arbitrary shapes, and CycleStarts the samples at which
+// heater cycles started.
 type Session struct {
-	Active     bool
-	StartTime  time.Time
-	TestName   string
-	Raw        []float64
-	TempC      float64
-	Gaps       uint64
-	Timeouts   uint64
-	Dropped    uint64
-	RawName    string
-	TimedName  string
-	FileError  string
-	Timed      []TimedResult
-	Pending    *TimedResult
-	Flags      []UserFlag
-	TempMarks  []UserFlag
-	OpenedPath string
-	RTD        string
-	S9705      []float64
-	LED        string
-	LEDSpans   []LEDSpan
+	Active      bool
+	StartTime   time.Time
+	TestName    string
+	Raw         []float64
+	TempC       float64
+	Gaps        uint64
+	Timeouts    uint64
+	Dropped     uint64
+	RawName     string
+	TimedName   string
+	FileError   string
+	Timed       []TimedResult
+	Pending     *TimedResult
+	Flags       []UserFlag
+	TempMarks   []UserFlag
+	OpenedPath  string
+	RTD         string
+	S9705       []float64
+	LED         string
+	LEDSpans    []LEDSpan
+	Events      []DetectedEvent
+	ShapeEvents []ShapeEvent
+	CycleStarts []int
 
 	directory      string
 	pendingFlags   []string
@@ -465,6 +471,66 @@ func (session *Session) AddFlag(text string) bool {
 	}
 	session.pendingFlags = append(session.pendingFlags, text)
 	return session.startTempWait()
+}
+
+// AddEvent stores a detected event and writes it to the raw file as
+// "# event,<signal>,<type>,<start n>,<mid n>,<end n>,<from>,<to>,<rate per s>,<score>"
+// (score empty when unclassified). The event is known only once the new
+// level is stable, so the line follows later rows than its samples.
+func (session *Session) AddEvent(event DetectedEvent) {
+	session.Events = append(session.Events, event)
+	if session.rawWriter == nil {
+		return
+	}
+	score := ""
+	if !math.IsNaN(event.Score) {
+		score = fmt.Sprintf("%.3f", event.Score)
+	}
+	fmt.Fprintf(session.rawWriter, "# event,%s,%s,%d,%d,%d,%.4f,%.4f,%.6g,%s\n", event.Signal, csvText(event.Type),
+		event.Start, event.Mid, event.End, event.From, event.To, event.RatePerSecond, score)
+}
+
+// AddShapeEvent stores a detected shape and writes it to the raw file as
+// "# shape,<signal>,<type>,<start n>,<end n>,<correlation>,<stretch>". The
+// shape is known only after it ends, so the line follows later rows than
+// its samples.
+func (session *Session) AddShapeEvent(event ShapeEvent) {
+	session.ShapeEvents = append(session.ShapeEvents, event)
+	if session.rawWriter == nil {
+		return
+	}
+	fmt.Fprintf(session.rawWriter, "# shape,%s,%s,%d,%d,%.4f,%.3f\n", event.Signal, csvText(event.Type),
+		event.Start, event.End, event.Score, event.Stretch)
+}
+
+// MarkCycle records a heater cycle's start (at the next sample) in
+// CycleStarts and the raw file as "# cycle,start,<n>", or its end as
+// "# cycle,end,<n>,<reason>".
+func (session *Session) MarkCycle(start bool, reason string) {
+	index := len(session.Raw)
+	if start {
+		session.CycleStarts = append(session.CycleStarts, index)
+	}
+	if session.rawWriter == nil {
+		return
+	}
+	if start {
+		fmt.Fprintf(session.rawWriter, "# cycle,start,%d\n", index)
+		return
+	}
+	fmt.Fprintf(session.rawWriter, "# cycle,end,%d,%s\n", index, csvText(reason))
+}
+
+// CycleStartBefore is the latest cycle start at or before sample index,
+// or 0 (the session start) without one.
+func (session *Session) CycleStartBefore(index int) int {
+	latest := 0
+	for _, start := range session.CycleStarts {
+		if start <= index {
+			latest = start
+		}
+	}
+	return latest
 }
 
 // StartTimed begins a timed average with the next sample.
