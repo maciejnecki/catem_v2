@@ -374,11 +374,17 @@ func (session *Session) takeS9705Count(sample uint64, restarted bool) (string, f
 	if pending == nil || pending.sample != sample {
 		return "", math.NaN()
 	}
+	return strconv.FormatUint(uint64(pending.count), 10), session.addS9705Count(pending.count)
+}
+
+// addS9705Count adds the board's 32-bit count to the total from the session
+// start, modulo 2^32 so its wrap does not show, and returns the total.
+func (session *Session) addS9705Count(count uint32) float64 {
 	if session.haveCount {
-		session.countTotal += uint64(pending.count - session.lastCount)
+		session.countTotal += uint64(count - session.lastCount)
 	}
-	session.lastCount, session.haveCount = pending.count, true
-	return strconv.FormatUint(uint64(pending.count), 10), float64(session.countTotal)
+	session.lastCount, session.haveCount = count, true
+	return float64(session.countTotal)
 }
 
 // S9705Hz is the session's S9705 frequency between samples from and to (see

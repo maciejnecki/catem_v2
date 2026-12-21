@@ -82,6 +82,32 @@ func TestReadRawTraceWithoutFlagColumn(test *testing.T) {
 	}
 }
 
+// The S9705 counts are read and added up across the board's 32-bit wrap, a
+// missing sample (empty fA, no light detector) opens as NaN, and the graph
+// finds an S9705 trace in the opened file.
+func TestReadRawTraceS9705(test *testing.T) {
+	content := "n,t_s,code,fA,adc_flag,rtd_C,adc_temp_C,s9705_count,flag\n" +
+		"0,0.00,,,X,,,4294967290,\n" +
+		"1,0.05,,,X,,,,\n" +
+		"3,0.15,1139,40.7067,,,,4,\n"
+	read, err := readRawTrace(strings.NewReader(content), "raw_s9705.csv")
+	if err != nil {
+		test.Fatal(err)
+	}
+	if len(read.Raw) != 4 || !math.IsNaN(read.Raw[0]) || read.Raw[3] != 40.7067 {
+		test.Errorf("fA: %v", read.Raw)
+	}
+	if len(read.S9705) != 4 || read.S9705[0] != 0 || !math.IsNaN(read.S9705[1]) ||
+		!math.IsNaN(read.S9705[2]) || read.S9705[3] != 10 {
+		test.Errorf("counts: %v", read.S9705)
+	}
+	var trace s9705Trace
+	trace.update(read.S9705, 10, read.StartTime)
+	if !trace.found {
+		test.Errorf("no S9705 trace in the opened file")
+	}
+}
+
 // Files that are not raw traces, or whose sample numbers go backwards, are refused.
 func TestReadRawTraceRefuses(test *testing.T) {
 	cases := map[string]string{
