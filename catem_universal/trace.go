@@ -17,7 +17,8 @@ import (
 // into a stopped session for review: the fA of every sample at its index n
 // (NaN where samples are missing), the user flags, the ADC temperature marks
 // (see labelTempMarks), and the start time, test name and board temperature
-// from the "# key,value" comment lines. path names the file in the header.
+// from the "# key,value" comment lines, with the "# event", "# shape" and
+// "# cycle,start" lines. path names the file in the header.
 // Only the timed averages are not loaded.
 func readRawTrace(reader io.Reader, path string) (*Session, error) {
 	session := &Session{TempC: math.NaN(), OpenedPath: path, RawName: filepath.Base(path)}
@@ -82,8 +83,9 @@ func (session *Session) labelTempMarks() {
 	}
 }
 
-// readTraceComment takes the start time, test name and first board
-// temperature from one comment line (without its "#").
+// readTraceComment takes the start time, test name, first board
+// temperature, an event, a shape or a cycle start from one comment line
+// (without its "#").
 func (session *Session) readTraceComment(comment string) {
 	key, value, found := strings.Cut(comment, ",")
 	if !found {
@@ -100,7 +102,73 @@ func (session *Session) readTraceComment(comment string) {
 		if temp, err := strconv.ParseFloat(value, 64); err == nil && math.IsNaN(session.TempC) {
 			session.TempC = temp
 		}
+	case "event":
+		if event, ok := parseEventComment(value); ok {
+			session.Events = append(session.Events, event)
+		}
+	case "shape":
+		if event, ok := parseShapeComment(value); ok {
+			session.ShapeEvents = append(session.ShapeEvents, event)
+		}
+	case "cycle":
+		fields := strings.Split(value, ",")
+		if len(fields) < 2 || fields[0] != "start" {
+			return
+		}
+		if sample, err := strconv.Atoi(strings.TrimSpace(fields[1])); err == nil {
+			session.CycleStarts = append(session.CycleStarts, sample)
+		}
 	}
+}
+
+// parseEventComment reads the fields of a "# event" line after its key (see
+// Session.AddEvent); ok is false for a malformed line, which is skipped.
+func parseEventComment(value string) (DetectedEvent, bool) {
+	fields, err := csv.NewReader(strings.NewReader(value)).Read()
+	if err != nil || len(fields) < 9 {
+		return DetectedEvent{}, false
+	}
+	event := DetectedEvent{Signal: fields[0], Type: fields[1], Score: math.NaN()}
+	numbers := []*int{&event.Start, &event.Mid, &event.End}
+	for index, target := range numbers {
+		if *target, err = strconv.Atoi(fields[2+index]); err != nil {
+			return DetectedEvent{}, false
+		}
+	}
+	levels := []*float64{&event.From, &event.To, &event.RatePerSecond}
+	for index, target := range levels {
+		if *target, err = strconv.ParseFloat(fields[5+index], 64); err != nil {
+			return DetectedEvent{}, false
+		}
+	}
+	if score, err := strconv.ParseFloat(fields[8], 64); err == nil {
+		event.Score = score
+	}
+	return event, true
+}
+
+// parseShapeComment reads the fields of a "# shape" line after its key (see
+// Session.AddShapeEvent); ok is false for a malformed line, which is
+// skipped.
+func parseShapeComment(value string) (ShapeEvent, bool) {
+	fields, err := csv.NewReader(strings.NewReader(value)).Read()
+	if err != nil || len(fields) < 6 {
+		return ShapeEvent{}, false
+	}
+	event := ShapeEvent{Signal: fields[0], Type: fields[1]}
+	numbers := []*int{&event.Start, &event.End}
+	for index, target := range numbers {
+		if *target, err = strconv.Atoi(fields[2+index]); err != nil {
+			return ShapeEvent{}, false
+		}
+	}
+	reals := []*float64{&event.Score, &event.Stretch}
+	for index, target := range reals {
+		if *target, err = strconv.ParseFloat(fields[4+index], 64); err != nil {
+			return ShapeEvent{}, false
+		}
+	}
+	return event, true
 }
 
 // readTraceRow stores one data row: its fA at index n, after NaN for any

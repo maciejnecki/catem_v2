@@ -47,6 +47,10 @@ type heaterControls struct {
 	confirmAction             func()
 	confirmOK, confirmCancel  widget.Clickable
 	confirmScrim              int
+
+	confirmAltCaption string
+	confirmAltAction  func()
+	confirmAlt        widget.Clickable
 }
 
 // initHeaterControls sets up the heater widgets.
@@ -459,10 +463,18 @@ func (application *App) layoutBoardField(gtx C, index int, field boardField) D {
 
 // openConfirm shows a question with an OK button that runs action.
 func (application *App) openConfirm(title, text, caption string, action func()) {
+	application.openChoice(title, text, caption, action, "", nil)
+}
+
+// openChoice shows a question with an OK button that runs action (also on
+// Enter) and, with an altCaption, a second button that runs altAction.
+func (application *App) openChoice(title, text, caption string, action func(), altCaption string,
+	altAction func()) {
 	widgets := application.widgets
 	widgets.confirmOpen, widgets.confirmFocus = true, true
 	widgets.confirmTitle, widgets.confirmText, widgets.confirmCaption = title, text, caption
 	widgets.confirmAction = action
+	widgets.confirmAltCaption, widgets.confirmAltAction = altCaption, altAction
 }
 
 // confirm runs the confirmation dialog's action and closes it.
@@ -478,11 +490,18 @@ func (application *App) confirm() {
 }
 
 // layoutConfirmDialog draws the confirmation dialog over the dimmed window
-// while it is open; Enter confirms, Escape cancels.
+// while it is open; Enter confirms, Escape cancels. A second action, if
+// set, has its own button.
 func (application *App) layoutConfirmDialog(gtx C) {
 	widgets := application.widgets
 	if widgets.confirmOK.Clicked(gtx) {
 		application.confirm()
+	}
+	if widgets.confirmAlt.Clicked(gtx) && widgets.confirmOpen {
+		widgets.confirmOpen = false
+		if widgets.confirmAltAction != nil {
+			widgets.confirmAltAction()
+		}
 	}
 	if widgets.confirmCancel.Clicked(gtx) {
 		widgets.confirmOpen = false
@@ -525,6 +544,13 @@ func (application *App) layoutConfirmDialog(gtx C) {
 								return material.Button(application.theme, &widgets.confirmCancel, "Cancel (Esc)").Layout(gtx)
 							}),
 							layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+							layout.Rigid(func(gtx C) D {
+								if widgets.confirmAltCaption == "" {
+									return D{}
+								}
+								return layout.Inset{Right: unit.Dp(10)}.Layout(gtx,
+									material.Button(application.theme, &widgets.confirmAlt, widgets.confirmAltCaption).Layout)
+							}),
 							layout.Rigid(func(gtx C) D {
 								return material.Button(application.theme, &widgets.confirmOK,
 									widgets.confirmCaption+" (Enter)").Layout(gtx)

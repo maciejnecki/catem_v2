@@ -37,6 +37,11 @@ var (
 	colourReadoutBack     = color.NRGBA{R: 255, G: 255, B: 255, A: 235}
 	colourFlag            = color.NRGBA{R: 130, G: 60, B: 170, A: 255}
 	colourS9705           = color.NRGBA{R: 0, G: 145, B: 155, A: 255}
+	colourEventLight      = color.NRGBA{R: 26, G: 86, B: 190, A: 40}
+	colourEventS9705      = color.NRGBA{R: 0, G: 145, B: 155, A: 40}
+	colourSelection       = color.NRGBA{R: 130, G: 60, B: 170, A: 45}
+	colourShapeFill       = color.NRGBA{R: 225, G: 120, B: 0, A: 40}
+	colourShapeText       = color.NRGBA{R: 180, G: 90, B: 0, A: 255}
 	colourDetectorDerived = color.NRGBA{R: 200, G: 50, B: 140, A: 255}
 	colourS9705Derived    = color.NRGBA{R: 110, G: 140, B: 0, A: 255}
 	colourLEDRed          = color.NRGBA{R: 200, G: 40, B: 40, A: 255}
@@ -44,6 +49,7 @@ var (
 )
 
 // GraphData is what the graph draws; every series is indexed by session sample.
+// EventSpans are the sigmoid events and shapes, each drawn with its sensor.
 // S9705Hz is the S9705 frequency (HasS9705: it has values); ShowDetector and
 // ShowS9705 turn each sensor's drawing on or off as a whole. DetectorDerived
 // and S9705Derived are their Processed traces (in DetectorUnit and S9705Unit),
@@ -78,6 +84,7 @@ type GraphData struct {
 	S9705Unit           string
 	LEDSpans            []LEDSpan
 	ShowLEDs            bool
+	EventSpans          []eventSpan
 }
 
 // Graph is the zoomable, pannable time plot. While Follow is set it shows the
@@ -87,7 +94,9 @@ type GraphData struct {
 // dynamicAxis.update) or frozen; Shift+wheel and Shift+drag adjust the fA
 // axis by hand, Shift+Cmd+wheel (Ctrl on Windows) the Hz axis, and each
 // freezes both. The Processed trace axes (detectorDerived, s9705Derived)
-// follow the same y mode but have no manual adjustment.
+// follow the same y mode but have no manual adjustment. With SelectEnabled
+// (training mode), Alt+drag selects a time span, Selection in seconds, in
+// either order; HasSelection is false until one is made.
 type Graph struct {
 	Follow          bool
 	YFrozen         bool
@@ -105,6 +114,10 @@ type Graph struct {
 	hovering        bool
 	hoverX          float32
 	hoverY          float32
+	SelectEnabled   bool
+	Selection       [2]float64
+	HasSelection    bool
+	selecting       bool
 }
 
 // viewKey identifies the time view the user chose: following with a span,
@@ -312,6 +325,11 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 	if showS9705Derived {
 		strokeSeries(gtx, s9705DerivedArea, data.S9705Derived, first, last, colourS9705Derived, 1.2)
 	}
+	drawEvents(gtx, theme, area, data.EventSpans, data.ShowDetector, showHz)
+	if graph.HasSelection {
+		fillRect(gtx, f32.Pt(area.x(graph.Selection[0]), float32(area.rect.Min.Y)),
+			f32.Pt(area.x(graph.Selection[1]), float32(area.rect.Max.Y)), colourSelection)
+	}
 	drawFlags(gtx, theme, area, data.Flags)
 	if data.ShowLEDs {
 		drawLEDSpans(gtx, area, data.LEDSpans)
@@ -376,7 +394,8 @@ func (graph *Graph) updateTimeRange(totalSeconds, span float64) {
 
 // handlePointer: wheel zooms time around the mouse, horizontal scroll and
 // drag pan; both stop following. With Shift held the wheel zooms and the
-// drag pans the y axis instead, which freezes it. The mouse position drives
+// drag pans the y axis instead, which freezes it. With Alt held and
+// SelectEnabled the drag selects a time span. The mouse position drives
 // the readout. area holds the y range of the previous frame.
 func (graph *Graph) handlePointer(gtx layout.Context, area plotArea, totalSeconds float64) {
 	areaStack := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
@@ -425,10 +444,18 @@ func (graph *Graph) handlePointer(gtx layout.Context, area plotArea, totalSecond
 			graph.Follow = false
 		case pointer.Press:
 			gtx.Execute(key.FocusCmd{})
+			if graph.SelectEnabled && pointerEvent.Modifiers.Contain(key.ModAlt) {
+				seconds := area.secondsAt(pointerEvent.Position.X)
+				graph.selecting, graph.HasSelection, graph.Selection = true, false, [2]float64{seconds, seconds}
+				continue
+			}
 			graph.dragging, graph.dragX, graph.dragY = true, pointerEvent.Position.X, pointerEvent.Position.Y
 			graph.dragValue = shiftHeld
 		case pointer.Drag:
-			if graph.dragging && graph.dragValue && graph.values.high > graph.values.low {
+			if graph.selecting {
+				graph.Selection[1] = area.secondsAt(pointerEvent.Position.X)
+				graph.HasSelection = graph.Selection[1] != graph.Selection[0]
+			} else if graph.dragging && graph.dragValue && graph.values.high > graph.values.low {
 				shift := float64(pointerEvent.Position.Y-graph.dragY) / float64(area.rect.Dy()) * (graph.values.high - graph.values.low)
 				graph.values.low, graph.values.high = graph.values.low+shift, graph.values.high+shift
 				graph.dragY = pointerEvent.Position.Y
@@ -441,7 +468,7 @@ func (graph *Graph) handlePointer(gtx layout.Context, area plotArea, totalSecond
 			}
 			graph.hoverX, graph.hoverY = pointerEvent.Position.X, pointerEvent.Position.Y
 		case pointer.Release, pointer.Cancel:
-			graph.dragging = false
+			graph.dragging, graph.selecting = false, false
 		case pointer.Move, pointer.Enter:
 			graph.hovering = true
 			graph.hoverX, graph.hoverY = pointerEvent.Position.X, pointerEvent.Position.Y
@@ -846,6 +873,76 @@ func drawLEDSpans(gtx layout.Context, area plotArea, spans []LEDSpan) {
 		right := area.x(float64(span.End) / samplesPerSecond)
 		fillRect(gtx, f32.Pt(left, top), f32.Pt(right, bottom), colour)
 	}
+}
+
+// SelectedSamples is the selection as a sample range [start, end) within
+// sampleCount samples; ok is false without a selection of at least two
+// samples.
+func (graph *Graph) SelectedSamples(sampleCount int) (start, end int, ok bool) {
+	low, high := min(graph.Selection[0], graph.Selection[1]), max(graph.Selection[0], graph.Selection[1])
+	start = max(0, int(math.Floor(low*samplesPerSecond)))
+	end = min(sampleCount, int(math.Ceil(high*samplesPerSecond)))
+	return start, end, graph.HasSelection && end-start >= 2
+}
+
+// eventSpan is one event as drawn: its signal, samples [Start, End), label,
+// and whether it is a shape (else a sigmoid event).
+type eventSpan struct {
+	Signal     string
+	Start, End int
+	Label      string
+	Shape      bool
+}
+
+// eventSpans are the sigmoid events and shapes as drawn, each labelled
+// (eventLabel, shapeLabel).
+func eventSpans(events []DetectedEvent, shapes []ShapeEvent) []eventSpan {
+	spans := []eventSpan{}
+	for _, event := range events {
+		spans = append(spans, eventSpan{Signal: event.Signal, Start: event.Start, End: event.End,
+			Label: eventLabel(event)})
+	}
+	for _, shape := range shapes {
+		spans = append(spans, eventSpan{Signal: shape.Signal, Start: shape.Start, End: shape.End,
+			Label: shapeLabel(shape), Shape: true})
+	}
+	return spans
+}
+
+// drawEvents shades each event span in its colour (light detector spans
+// with showLight, S9705 spans with showS9705), labelled near the bottom: a
+// sigmoid event from its 10 % to its 90 % point in its sensor's colour, a
+// shape over its window in the shape colour, its label a row higher.
+func drawEvents(gtx layout.Context, theme *material.Theme, area plotArea, spans []eventSpan, showLight,
+	showS9705 bool) {
+	top, bottom := float32(area.rect.Min.Y), float32(area.rect.Max.Y)
+	for _, span := range spans {
+		colour, textColour, labelRaise := colourEventLight, colourProcessed, 24
+		if span.Signal == eventSignalS9705 {
+			colour, textColour = colourEventS9705, colourS9705
+		}
+		if span.Shape {
+			colour, textColour, labelRaise = colourShapeFill, colourShapeText, 44
+		}
+		if (span.Signal == eventSignalS9705 && !showS9705) || (span.Signal != eventSignalS9705 && !showLight) {
+			continue
+		}
+		left := area.x(float64(span.Start) / samplesPerSecond)
+		right := max(area.x(float64(span.End)/samplesPerSecond), left+2)
+		fillRect(gtx, f32.Pt(left, top), f32.Pt(right, bottom), colour)
+		drawText(gtx, theme, span.Label, left+float32(gtx.Dp(4)), bottom-float32(gtx.Dp(unit.Dp(labelRaise))), 0, 0,
+			textColour, 12, colourReadoutBack)
+	}
+}
+
+// eventLabel is an event's type and steepest rate with its unit per second.
+func eventLabel(event DetectedEvent) string {
+	return fmt.Sprintf("%s · %.3g %s/s", event.Type, event.RatePerSecond, eventSignalUnits[event.Signal])
+}
+
+// shapeLabel is a shape's type and correlation.
+func shapeLabel(shape ShapeEvent) string {
+	return fmt.Sprintf("%s · r %.2f", shape.Type, shape.Score)
 }
 
 // drawFlags draws each flag and temperature mark as a vertical line with its

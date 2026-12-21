@@ -94,6 +94,22 @@ type App struct {
 
 	// The latest firmware release for the ESP board and its flash (firmware.go)
 	firmware firmwareUpdater
+
+	// Sigmoid events: the trained model, the live detectors and the
+	// training mode with its cached fit of the selection (events.go,
+	// events_ui.go)
+	eventModel     EventModel
+	eventDetection eventDetection
+	training       bool
+	trainingFit    trainingFit
+
+	// Arbitrary shapes: the trained model and the live detectors; the
+	// detector config export / import with its file dialog's outcome
+	// (shapes.go, shapes_ui.go, detectorconfig.go)
+	shapeModel            ShapeModel
+	shapeDetection        shapeDetection
+	detectorConfigBusy    bool
+	detectorConfigResults chan detectorConfigResult
 }
 
 // openedTrace is the outcome of the Open trace file dialog: the session read
@@ -146,6 +162,10 @@ func newApp(window *app.Window, directory string) *App {
 		openedTraces: make(chan openedTrace, 1),
 		updater:      newAppUpdater(),
 		firmware:     newFirmwareUpdater(),
+		eventModel:   loadEventModel(directory),
+		shapeModel:   loadShapeModel(directory),
+
+		detectorConfigResults: make(chan detectorConfigResult, 1),
 	}
 	application.pico = NewPico(window.Invalidate)
 	application.link = application.pico
@@ -179,13 +199,14 @@ func (application *App) run() {
 	}
 }
 
-// update applies the Pico events and brings processing and the timed
-// average up to date.
+// update applies the Pico events and brings processing, the timed average
+// and the event and shape detection up to date.
 func (application *App) update() {
 	for _, event := range application.pico.Drain() {
 		application.handlePicoEvent(event)
 	}
 	application.receiveTrace()
+	application.receiveDetectorConfig()
 	application.receiveUpdate()
 	application.receiveFirmware()
 	now := time.Now()
@@ -199,6 +220,8 @@ func (application *App) update() {
 		application.stability = assessStability(result.kept, result.processed,
 			secondsToSamples(application.settings.TimedSeconds), application.settings.StabilityK)
 	}
+	application.stepEventDetection()
+	application.stepShapeDetection()
 	application.stepAuto()
 	application.stepPeriodicTemp()
 	application.stepStop()
@@ -505,11 +528,12 @@ func (application *App) recordFromLiveView(testName string) bool {
 	return true
 }
 
-// resetView starts the processing, the graph and the results table again
-// for a new session's data.
+// resetView starts the processing, the graph (without a selection) and the
+// results table again for a new session's data.
 func (application *App) resetView() {
 	application.processor = Processor{}
 	application.graph.Follow = true
+	application.graph.HasSelection = false
 	application.graph.RefitY()
 	widgets := application.widgets
 	widgets.resultsShown, widgets.resultRows = 0, nil

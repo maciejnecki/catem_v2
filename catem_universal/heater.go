@@ -269,8 +269,9 @@ func (application *App) requestCycle(testName string) {
 	application.send("cycle")
 }
 
-// startCycleSession opens the files once the board has started the cycle;
-// if they cannot be opened the cycle is aborted.
+// startCycleSession opens the files once the board has started the cycle
+// and marks the cycle start at sample 0; if they cannot be opened the cycle
+// is aborted.
 func (application *App) startCycleSession(testName string) {
 	application.pendingCycle = ""
 	application.liveView = false
@@ -279,6 +280,7 @@ func (application *App) startCycleSession(testName string) {
 		application.send("cycle abort")
 		return
 	}
+	application.session.MarkCycle(true, "")
 	application.cycleActive = true
 	application.picoState = "cont"
 	application.processor = Processor{}
@@ -293,8 +295,10 @@ func (application *App) abortCycle() {
 	application.message = "Aborting cycle ..."
 }
 
-// endCycleSession closes the files of a cycle that ended.
+// endCycleSession marks the cycle end and closes the files of a cycle that
+// ended.
 func (application *App) endCycleSession(why string) {
+	application.session.MarkCycle(false, why)
 	application.session.Stop()
 	application.cycleActive = false
 	application.picoState = "idle"
