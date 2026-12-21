@@ -63,7 +63,9 @@ const (
 // as shown on screen (ESP32-C6 only; empty without one). S9705 holds the
 // S9705 edge count at every sample, counted from the session start (NaN =
 // none; ESP32-C6 only). TempMarks are the start, stop and periodic ADC
-// temperature marks, apart from the user's Flags.
+// temperature marks, apart from the user's Flags. LED is the LED state the
+// board last reported, written in each sample's led cell (set by the app
+// before each sample); LEDSpans are the runs of samples with red or blue on.
 type Session struct {
 	Active     bool
 	StartTime  time.Time
@@ -83,6 +85,8 @@ type Session struct {
 	OpenedPath string
 	RTD        string
 	S9705      []float64
+	LED        string
+	LEDSpans   []LEDSpan
 
 	directory      string
 	pendingFlags   []string
@@ -102,6 +106,30 @@ type Session struct {
 	lastFlush      time.Time
 	timedFile      *os.File
 	timedComments  []string
+}
+
+// LEDSpan is a run of samples [Start, End) during which the board reported
+// one LED on: Colour is "red" or "blue".
+type LEDSpan struct {
+	Colour     string
+	Start, End int
+}
+
+// markLED adds sample index to the LED spans when LED is red or blue: it
+// extends the last span when that has the same colour and ends just before
+// index, else starts a new one. Off, unknown and skipped samples end a span.
+func (session *Session) markLED(index int) {
+	if session.LED != "red" && session.LED != "blue" {
+		return
+	}
+	if count := len(session.LEDSpans); count > 0 {
+		last := &session.LEDSpans[count-1]
+		if last.Colour == session.LED && last.End == index {
+			last.End = index + 1
+			return
+		}
+	}
+	session.LEDSpans = append(session.LEDSpans, LEDSpan{Colour: session.LED, Start: index, End: index + 1})
 }
 
 // sanitiseTestName makes a typed test name safe in a file name on Mac and
@@ -172,7 +200,7 @@ func (session *Session) Start(directory, testName string) error {
 	session.rawFile, session.RawName = file, name
 	session.rawWriter = bufio.NewWriter(file)
 	fmt.Fprintf(session.rawWriter, "# CATEM universal raw stream\n# start,%s\n# test,%s\n# fa_per_code,%.9f\n"+
-		"n,t_s,code,fA,adc_flag,rtd_C,adc_temp_C,s9705_count,flag\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
+		"n,t_s,code,fA,adc_flag,rtd_C,adc_temp_C,s9705_count,flag,led\n", session.StartTime.Format("2006-01-02 15:04:05"), testName, femtoampsPerCode)
 	session.Active = true
 	return nil
 }
@@ -391,6 +419,7 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 		femtoamps, codeField, currentField = math.NaN(), "", ""
 	}
 	session.Raw = append(session.Raw, femtoamps)
+	session.markLED(int(index))
 	countField, count := session.takeS9705Count(sample, restarted)
 	session.S9705 = append(session.S9705, count)
 
@@ -415,8 +444,8 @@ func (session *Session) AddSample(sample uint64, code int64, adcFlag string) {
 		}
 	}
 	if session.rawWriter != nil {
-		fmt.Fprintf(session.rawWriter, "%d,%.2f,%s,%s,%s,%s,%s,%s,%s\n", index, float64(index)/samplesPerSecond,
-			codeField, currentField, adcFlag, session.pendingRTD, tempField, countField, flagField)
+		fmt.Fprintf(session.rawWriter, "%d,%.2f,%s,%s,%s,%s,%s,%s,%s,%s\n", index, float64(index)/samplesPerSecond,
+			codeField, currentField, adcFlag, session.pendingRTD, tempField, countField, flagField, session.LED)
 		if now.Sub(session.lastFlush) >= time.Second {
 			session.writeFailure(session.rawWriter.Flush())
 			session.lastFlush = now

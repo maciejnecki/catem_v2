@@ -133,6 +133,11 @@ func (session *Session) readTraceRow(fields []string, columns map[string]int) er
 	missing := slices.Repeat([]float64{math.NaN()}, index-len(session.Raw))
 	session.Raw = append(append(session.Raw, missing...), femtoamps)
 	session.S9705 = append(append(session.S9705, missing...), count)
+	session.LED = ""
+	if ledColumn, hasLED := columns["led"]; hasLED && ledColumn < len(fields) {
+		session.LED = strings.TrimSpace(fields[ledColumn])
+	}
+	session.markLED(index)
 	temp := math.NaN()
 	if tempColumn, hasTemp := columns["adc_temp_C"]; hasTemp && tempColumn < len(fields) && fields[tempColumn] != "" {
 		temp, err = strconv.ParseFloat(strings.TrimSpace(fields[tempColumn]), 64)

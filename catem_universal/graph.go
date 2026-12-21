@@ -39,6 +39,8 @@ var (
 	colourS9705           = color.NRGBA{R: 0, G: 145, B: 155, A: 255}
 	colourDetectorDerived = color.NRGBA{R: 200, G: 50, B: 140, A: 255}
 	colourS9705Derived    = color.NRGBA{R: 110, G: 140, B: 0, A: 255}
+	colourLEDRed          = color.NRGBA{R: 200, G: 40, B: 40, A: 255}
+	colourLEDBlue         = color.NRGBA{R: 40, G: 90, B: 210, A: 255}
 )
 
 // GraphData is what the graph draws; every series is indexed by session sample.
@@ -74,6 +76,8 @@ type GraphData struct {
 	ShowS9705Derived    bool
 	DetectorUnit        string
 	S9705Unit           string
+	LEDSpans            []LEDSpan
+	ShowLEDs            bool
 }
 
 // Graph is the zoomable, pannable time plot. While Follow is set it shows the
@@ -309,6 +313,9 @@ func (graph *Graph) Layout(gtx layout.Context, theme *material.Theme, data Graph
 		strokeSeries(gtx, s9705DerivedArea, data.S9705Derived, first, last, colourS9705Derived, 1.2)
 	}
 	drawFlags(gtx, theme, area, data.Flags)
+	if data.ShowLEDs {
+		drawLEDSpans(gtx, area, data.LEDSpans)
+	}
 	plotClip.Pop()
 
 	strokeRectangle(gtx, area.rect, colourBorder)
@@ -822,6 +829,22 @@ func drawTimedMeans(gtx layout.Context, theme *material.Theme, area plotArea, da
 		label := fmt.Sprintf("#%d  %s fA", result.Number, formatFemtoamps(result.MeanProcessed, 2))
 		drawText(gtx, theme, label, left+float32(gtx.Dp(8)), row-float32(gtx.Dp(8)), 0, 1, colourTimedLine, 12,
 			colourReadoutBack)
+	}
+}
+
+// drawLEDSpans draws each LED on-span as a bar in the LED's colour along the
+// top edge of the plot, over the traces.
+func drawLEDSpans(gtx layout.Context, area plotArea, spans []LEDSpan) {
+	top := float32(area.rect.Min.Y)
+	bottom := top + float32(gtx.Dp(6))
+	for _, span := range spans {
+		colour := colourLEDRed
+		if span.Colour == "blue" {
+			colour = colourLEDBlue
+		}
+		left := area.x(float64(span.Start) / samplesPerSecond)
+		right := area.x(float64(span.End) / samplesPerSecond)
+		fillRect(gtx, f32.Pt(left, top), f32.Pt(right, bottom), colour)
 	}
 }
 
