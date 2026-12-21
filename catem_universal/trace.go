@@ -15,7 +15,7 @@ import (
 
 // readRawTrace reads a raw CSV saved by this app (raw_<start>_<test>.csv)
 // into a stopped session for review: the fA of every sample at its index n
-// (NaN where samples are missing), the user flags, the ADC temperature marks
+// (NaN where samples are missing), the S9705 counts, the user flags, the ADC temperature marks
 // (see labelTempMarks), and the start time, test name and board temperature
 // from the "# key,value" comment lines. path names the file in the header.
 // Only the timed averages are not loaded.
@@ -103,10 +103,10 @@ func (session *Session) readTraceComment(comment string) {
 	}
 }
 
-// readTraceRow stores one data row: its fA at index n, after NaN for any
-// missing samples, its flag text, if the file has a flag column, and its ADC
-// temperature, if the file has an adc_temp_C column: with the flag, or else
-// as a temperature mark.
+// readTraceRow stores one data row: its fA (NaN if empty) and S9705 count at
+// index n, after NaN for any missing samples, its flag text, if the file has
+// a flag column, and its ADC temperature, if the file has an adc_temp_C
+// column: with the flag, or else as a temperature mark.
 func (session *Session) readTraceRow(fields []string, columns map[string]int) error {
 	indexColumn, currentColumn := columns["n"], columns["fA"]
 	if len(fields) <= max(indexColumn, currentColumn) {
@@ -119,12 +119,20 @@ func (session *Session) readTraceRow(fields []string, columns map[string]int) er
 	if index < len(session.Raw) {
 		return fmt.Errorf("sample number %d is not after %d", index, len(session.Raw)-1)
 	}
-	femtoamps, err := strconv.ParseFloat(strings.TrimSpace(fields[currentColumn]), 64)
-	if err != nil {
-		return fmt.Errorf("fA: %w", err)
+	femtoamps := math.NaN()
+	if currentText := strings.TrimSpace(fields[currentColumn]); currentText != "" {
+		femtoamps, err = strconv.ParseFloat(currentText, 64)
+		if err != nil {
+			return fmt.Errorf("fA: %w", err)
+		}
 	}
-	session.Raw = append(session.Raw, slices.Repeat([]float64{math.NaN()}, index-len(session.Raw))...)
-	session.Raw = append(session.Raw, femtoamps)
+	count, err := session.readTraceCount(fields, columns)
+	if err != nil {
+		return err
+	}
+	missing := slices.Repeat([]float64{math.NaN()}, index-len(session.Raw))
+	session.Raw = append(append(session.Raw, missing...), femtoamps)
+	session.S9705 = append(append(session.S9705, missing...), count)
 	temp := math.NaN()
 	if tempColumn, hasTemp := columns["adc_temp_C"]; hasTemp && tempColumn < len(fields) && fields[tempColumn] != "" {
 		temp, err = strconv.ParseFloat(strings.TrimSpace(fields[tempColumn]), 64)
@@ -138,4 +146,19 @@ func (session *Session) readTraceRow(fields []string, columns map[string]int) er
 		session.TempMarks = append(session.TempMarks, UserFlag{Index: index, Text: "", TempC: temp})
 	}
 	return nil
+}
+
+// readTraceCount returns a row's S9705 count from the session start, added
+// up from its s9705_count cell as while acquiring (see addS9705Count); NaN
+// if the file has no such column or the cell is empty.
+func (session *Session) readTraceCount(fields []string, columns map[string]int) (float64, error) {
+	countColumn, hasCount := columns["s9705_count"]
+	if !hasCount || countColumn >= len(fields) || strings.TrimSpace(fields[countColumn]) == "" {
+		return math.NaN(), nil
+	}
+	count, err := strconv.ParseUint(strings.TrimSpace(fields[countColumn]), 10, 32)
+	if err != nil {
+		return math.NaN(), fmt.Errorf("s9705_count: %w", err)
+	}
+	return session.addS9705Count(uint32(count)), nil
 }
